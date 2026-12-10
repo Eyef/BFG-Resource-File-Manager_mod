@@ -125,16 +125,31 @@ namespace ResourceFileEditor.Editor
                 Vector3 size = boundsMax - boundsMin;
                 int helperTriangles = model.HelperTriangleCount;
 
-                string BuildInfoHeader() =>
-                    $"Format: {model.Format}\r\n" +
-                    $"Name: {model.Name}\r\n" +
-                    $"Meshes: {model.Meshes.Count}, joints: {model.JointCount}, " +
-                    $"vertices: {model.VertexCount}, triangles: {model.TriangleCount}\r\n" +
-                    $"Textured meshes: {texturedMeshes}/{totalMeshes}\r\n" +
-                    $"Bounds: {Format(size.X)} x {Format(size.Y)} x {Format(size.Z)} units\r\n";
+                string BuildInfoHeader()
+                {
+                    int collisionMeshes = model.CollisionMeshCount;
+                    int visualMeshes = totalMeshes - collisionMeshes;
+                    string texturedLine = visualMeshes > 0
+                        ? $"Textured meshes: {texturedMeshes}/{visualMeshes}\r\n"
+                        : string.Empty;
+                    string collisionLine = collisionMeshes > 0
+                        ? $"Collision/clip surfaces: {collisionMeshes} " +
+                          "(invisible in game, shown as grey)\r\n"
+                        : string.Empty;
+                    return $"Format: {model.Format}\r\n" +
+                        $"Name: {model.Name}\r\n" +
+                        $"Meshes: {model.Meshes.Count}, joints: {model.JointCount}, " +
+                        $"vertices: {model.VertexCount}, triangles: {model.TriangleCount}\r\n" +
+                        texturedLine +
+                        collisionLine +
+                        $"Bounds: {Format(size.X)} x {Format(size.Y)} x {Format(size.Z)} units\r\n";
+                }
                 string infoFooter =
                     (helperTriangles > 0
                         ? $"Eyeball helper triangles: {helperTriangles} (see 'Show helper geometry')\r\n"
+                        : string.Empty) +
+                    (model.CollisionMeshCount > 0
+                        ? "This is a collision/clip model: its surface is invisible in game.\r\n"
                         : string.Empty) +
                     "Drag to orbit, right-drag to pan, wheel to zoom, double-click or R to reset";
 

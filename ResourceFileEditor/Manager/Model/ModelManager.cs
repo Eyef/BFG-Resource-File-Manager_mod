@@ -72,10 +72,20 @@ namespace ResourceFileEditor.Manager.Model
 
             int surfaceCount = ReadCount(reader, "surface", MaxSurfaces);
             List<ModelMesh> staticMeshes = new List<ModelMesh>();
+            List<ModelMesh> collisionMeshes = new List<ModelMesh>();
             for (int i = 0; i < surfaceCount; i++)
             {
                 ModelMesh? mesh = ReadStaticSurface(reader);
-                if (mesh != null)
+                if (mesh == null)
+                {
+                    continue;
+                }
+
+                if (mesh.IsCollision)
+                {
+                    collisionMeshes.Add(mesh);
+                }
+                else
                 {
                     staticMeshes.Add(mesh);
                 }
@@ -114,7 +124,13 @@ namespace ResourceFileEditor.Manager.Model
             }
             else
             {
-                model.Meshes.AddRange(staticMeshes);
+                // Collision surfaces are normally invisible helpers that would
+                // clutter a textured model, so they are only kept when there is
+                // nothing else to show. The RoE hell clip models consist of a
+                // single textures/common/collision surface; keeping that
+                // geometry lets the viewer inspect them instead of reporting
+                // an empty model.
+                model.Meshes.AddRange(staticMeshes.Count > 0 ? staticMeshes : collisionMeshes);
             }
 
             return model;
@@ -205,12 +221,13 @@ namespace ResourceFileEditor.Manager.Model
             reader.ReadInt32BE(); // numShadowIndexesNoCaps
             reader.ReadInt32BE(); // shadowCapPlaneBits
 
-            if (IsCollisionMaterial(material))
+            ModelMesh? mesh = CreateMesh(material, positions, normals, indices, texCoords: texCoords);
+            if (mesh == null)
             {
                 return null;
             }
-
-            return CreateMesh(material, positions, normals, indices, texCoords: texCoords);
+            mesh.IsCollision = IsCollisionMaterial(material);
+            return mesh;
         }
 
         private static void ReadMd5Block(ModelReader reader, ModelData model)

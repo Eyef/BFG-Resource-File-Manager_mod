@@ -146,6 +146,14 @@ namespace ResourceFileEditor.Manager.Model
                 mesh.Unlit = false;
                 mesh.MuzzleFlash = false;
 
+                if (mesh.IsCollision)
+                {
+                    // Collision/clip surfaces have no drawable material. Keep
+                    // them opaque so collision-only models show their shape in
+                    // the preview instead of looking empty.
+                    continue;
+                }
+
                 string materialName = mesh.Material;
                 if (remaps != null &&
                     remaps.TryGetValue(materialName, out string? remapped) &&

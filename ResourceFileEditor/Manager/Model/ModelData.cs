@@ -80,6 +80,14 @@ namespace ResourceFileEditor.Manager.Model
         /// </summary>
         public bool MuzzleFlash;
 
+        /// <summary>
+        /// True for a collision/clip surface, i.e. geometry whose material is
+        /// the engine's invisible <c>textures/common/collision</c>. Such
+        /// surfaces are dropped when the model also has visible geometry, but
+        /// are kept for collision-only models so they can still be inspected.
+        /// </summary>
+        public bool IsCollision;
+
         /// <summary>Four joint indexes per vertex (MD5 surfaces only).</summary>
         public byte[] JointIndices = Array.Empty<byte>();
 
@@ -288,6 +296,26 @@ namespace ResourceFileEditor.Manager.Model
         }
 
         public bool HasGeometry => TriangleCount > 0;
+
+        /// <summary>
+        /// Number of meshes kept only for collision/clip inspection. They have
+        /// no drawable material and are rendered as plain grey geometry.
+        /// </summary>
+        public int CollisionMeshCount
+        {
+            get
+            {
+                int count = 0;
+                for (int i = 0; i < Meshes.Count; i++)
+                {
+                    if (Meshes[i].IsCollision)
+                    {
+                        count++;
+                    }
+                }
+                return count;
+            }
+        }
 
         /// <summary>
         /// Total number of material-deform helper triangles across all meshes.

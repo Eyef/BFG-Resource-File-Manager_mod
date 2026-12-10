@@ -17,7 +17,7 @@ using System.Reflection;
     "allows you to see, extract, delete, preview and edit the files inside .resources" +
     " files. Also it allows you to create and edit .resource files."))]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.7")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.1210.584+cad82d1e2633d00f6110370de0c3aa3aab55a693")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.1210.1149+cad82d1e2633d00f6110370de0c3aa3aab55a693")]
 [assembly: System.Reflection.AssemblyProductAttribute("BFG Resource File Manager")]
 [assembly: System.Reflection.AssemblyTitleAttribute("ResourceFileEditor")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.7")]
