@@ -1,0 +1,249 @@
+DOOM 3 BFG Edition .bmd5mesh / .blwo specification
+
+Both files use the binary render model container written by
+idRenderModelStatic::WriteBinaryModel (magic "BRM", version 108).
+.bmd5mesh files append an "MD5B" block with the skeleton and deform meshes;
+.blwo files end after the static surface list.
+
+All scalar fields are big endian (idFile::WriteBig) unless noted otherwise.
+Strings are a little endian int32 length followed by raw bytes (idFile::WriteString).
+Vectors written with WriteVec3 and floats written with WriteFloat are little endian.
+bool fields are one byte, ID_TIME_T is a signed 64 bit value.
+
+BRM container
+-------------
+
+|Offset     |Size                |Endian |Description                                                                 |
+|-----------|:------------------:|:-----:|---------------------------------------------------------------------------:|
+|0x0        |4                   | BE    |Magic: 'B' 'R' 'M' followed by the version byte (108, 0x6C)                |
+|0x4        |8                   | BE    |Timestamp (ID_TIME_T)                                                      |
+|0xC        |4                   | BE    |Number of surfaces (int)                                                   |
+|0x10       |varies              |       |Surface list (see below)                                                   |
+|varies     |12                  | LE    |Model bounds min (idVec3)                                                   |
+|varies     |12                  | LE    |Model bounds max (idVec3)                                                   |
+|varies     |4                   | BE    |overlaysAdded (int)                                                        |
+|varies     |4                   | BE    |lastModifiedFrame (int)                                                    |
+|varies     |4                   | BE    |lastArchivedFrame (int)                                                    |
+|varies     |varies              | LE    |Model name (string)                                                        |
+|varies     |9                   | —     |Flags (one byte each): isStaticWorldModel, defaulted, purged, fastLoad,     |
+|           |                    |       |reloadable, levelLoadReferenced, hasDrawingSurfaces, hasInteractingSurfaces,|
+|           |                    |       |hasShadowCastingSurfaces                                                    |
+
+Static surface (repeated numSurfaces times)
+-------------------------------------------
+
+|Offset     |Size                |Endian |Description                                                                 |
+|-----------|:------------------:|:-----:|---------------------------------------------------------------------------:|
+|0x0        |4                   | BE    |Surface id (int)                                                           |
+|0x4        |varies              | LE    |Material name (string)                                                     |
+|varies     |1                   | —     |Geometry present flag (bool)                                               |
+|varies     |12                  | LE    |Surface bounds min (only when geometry is present)                         |
+|varies     |12                  | LE    |Surface bounds max                                                         |
+|varies     |4                   | BE    |ambientViewCount (always 0)                                                |
+|varies     |4                   | —     |generateNormals, tangentsCalculated, perfectHull, referencedIndexes (bool)  |
+|varies     |4                   | BE    |numVerts (int)                                                             |
+|varies     |4                   | BE    |numVertsInFile (int, 0 for shadow-only surfaces)                           |
+|varies     |32 * numVerts       | mixed |idDrawVert array (see below); positions are little endian here             |
+|varies     |4                   | BE    |numPreLightShadowVerts (numVerts * 2, 0 if absent)                         |
+|varies     |16 * count          | LE    |Prelight shadow vertices (idVec4 each)                                     |
+|varies     |4                   | BE    |numIndexes (int)                                                           |
+|varies     |2 * numIndexes      | BE    |Triangle indexes (uint16)                                                  |
+|varies     |4                   | BE    |numSilIndexes (int; equals numIndexes when present)                        |
+|varies     |2 * numIndexes      | BE    |Silhouette indexes (uint16, present when numSilIndexes > 0)                |
+|varies     |4                   | BE    |numMirroredVerts (int)                                                     |
+|varies     |4 * count           | BE    |Mirrored vertex indexes (int)                                              |
+|varies     |4                   | BE    |numDupVerts (int)                                                          |
+|varies     |8 * count           | BE    |Duplicate vertex pairs (two ints per entry)                                |
+|varies     |4                   | BE    |numSilEdges (int)                                                          |
+|varies     |8 * count           | BE    |Silhouette edges: p1, p2, v1, v2 (four uint16 per edge)                    |
+|varies     |1                   | —     |dominantTris present flag (bool)                                           |
+|varies     |16 * numVerts       | mixed |dominantTri_t: v2, v3 (uint16 BE) + normalizationScale[3] (float LE)       |
+|varies     |4                   | BE    |numShadowIndexesNoFrontCaps (int)                                          |
+|varies     |4                   | BE    |numShadowIndexesNoCaps (int)                                               |
+|varies     |4                   | BE    |shadowCapPlaneBits (int)                                                   |
+
+MD5B block (.bmd5mesh only)
+---------------------------
+
+|Offset     |Size                |Endian |Description                                                                 |
+|-----------|:------------------:|:-----:|---------------------------------------------------------------------------:|
+|0x0        |4                   | BE    |Magic: '5' 'D' 'M' followed by the version byte (106, 0x6A)                |
+|0x4        |4                   | BE    |Number of joints (int)                                                     |
+|0x8        |varies              | LE    |Joints: name (string) + parent index (BE int, -1 for the root)             |
+|varies     |4                   | BE    |Number of default pose entries (int, equals numJoints)                     |
+|varies     |28 * count          | mixed |Default pose: q.x, q.y, q.z, q.w (BE floats) + t (LE idVec3)               |
+|varies     |4                   | BE    |Number of inverted pose entries (int, equals numJoints)                    |
+|varies     |48 * count          | BE    |Inverted default pose: idJointMat, 12 floats (3x4 row major)               |
+|varies     |4                   | BE    |Number of meshes (int)                                                     |
+|varies     |varies              |       |Mesh list (see below)                                                      |
+
+MD5 mesh (repeated numMeshes times)
+-----------------------------------
+
+|Offset     |Size                |Endian |Description                                                                 |
+|-----------|:------------------:|:-----:|---------------------------------------------------------------------------:|
+|0x0        |varies              | LE    |Material name (string)                                                     |
+|varies     |4                   | BE    |numVerts (int, before shadow/duplicate processing)                         |
+|varies     |4                   | BE    |numTris (int)                                                              |
+|varies     |4                   | BE    |numMeshJoints (int)                                                        |
+|varies     |numMeshJoints       | —     |meshJoints (byte array of joint indexes)                                   |
+|varies     |4                   | BE    |maxJointVertDist (float)                                                   |
+|varies     |4                   | BE    |numSourceVerts (int)                                                       |
+|varies     |4                   | BE    |numOutputVerts (int)                                                       |
+|varies     |4                   | BE    |numIndexes (int)                                                           |
+|varies     |4                   | BE    |numMirroredVerts (int)                                                     |
+|varies     |4                   | BE    |numDupVerts (int)                                                          |
+|varies     |4                   | BE    |numSilEdges (int)                                                          |
+|varies     |32 * numOutputVerts | BE    |idDrawVert array; positions are big endian in this block                   |
+|varies     |2 * numIndexes      | BE    |Triangle indexes (uint16)                                                  |
+|varies     |2 * numIndexes      | BE    |Silhouette indexes (uint16)                                                |
+|varies     |4 * numMirrored     | BE    |Mirrored vertex indexes (int)                                              |
+|varies     |8 * numDupVerts     | BE    |Duplicate vertex pairs (two ints per entry)                                |
+|varies     |8 * numSilEdges     | BE    |Silhouette edges: p1, p2, v1, v2 (four uint16 per edge)                    |
+|varies     |4                   | BE    |surfaceNum (int)                                                           |
+
+idDrawVert (32 bytes)
+---------------------
+
+|Offset     |Size                |Endian |Description                                                                 |
+|-----------|:------------------:|:-----:|---------------------------------------------------------------------------:|
+|0x0        |12                  | *     |xyz position (3 floats); BE in .bmd5mesh meshes, LE in static surfaces     |
+|0xC        |4                   | BE    |Texture coordinates st (two IEEE half floats)                              |
+|0x10       |4                   | —     |Packed normal: x, y, z, unused (byte = value * 255 / 2 + 127.5)            |
+|0x14       |4                   | —     |Packed tangent: x, y, z, sign                                              |
+|0x18       |4                   | —     |color: bone indexes in .bmd5mesh, vertex color in static surfaces          |
+|0x1C       |4                   | —     |color2: bone weights in .bmd5mesh (0-255), second color otherwise          |
+
+Notes
+-----
+
+- .blwo files contain only static surfaces. Their materials may reference
+  textures/common/collision for collision hulls; those surfaces are skipped
+  by the previewer.
+- Models use Z-up orientation and inches as units. Characters face +X in the
+  bind pose. The viewer places the default camera in front of the model by
+  comparing the ankle and toe joints (Ltoe_r, Ltoe1_r, ...); when no foot
+  joints exist it falls back to the +X facing.
+- The vertex positions in the MD5B block are already in the bind pose, so no
+  skinning is required to display the model.
+- To reconstruct joint matrices, multiply the local joint transforms down the
+  parent chain and then multiply by invertedDefaultPose (row-vector convention
+  in the engine, so rotations are transposed relative to column-vector math).
+- Some head meshes (materials such as models/characters/common/rightplayer)
+  use the "deform eyeBall" material keyword. The engine replaces such a surface
+  with a billboard eye and uses two single-triangle islands as the origin and
+  focus points (R_EyeballDeform in tr_frontend_deform.cpp). The viewer detects
+  this signature (three islands, two of them a single triangle) and hides the
+  marker triangles unless "Show helper geometry" is enabled.
+- A head can be drawn with a body: the head model is bound to the body's
+  Shoulders joint (idActor::SetupHead) and follows both its world position and
+  its rotation relative to the bind pose, because the head entity is bound with
+  idEntity::BindToJoint(..., true). The local transforms of its neckcontrol and
+  headcontrol joints are copied from the body
+  (idActor::CopyJointsFromBodyToHead). The head keeps its own skeleton, so its
+  facial animation is evaluated separately and only the control joints are
+  overridden. This is why a head mesh has the neckcontrol/headcontrol chain but
+  no Shoulders joint.
+- The st field of idDrawVert is two IEEE half floats (halfFloat_t) decoded with
+  F16toF32 (DrawVert.h): u is the first value and v the second. The viewer
+  stores them per vertex and samples the texture with repeat addressing and
+  perspective-correct barycentric interpolation.
+- Surface textures are resolved from the material name stored in the mesh:
+  materials/*.mtr is parsed for a top-level "diffusemap" or for a
+  "blend diffusemap" stage followed by "map". The resulting image path is
+  normalized (forward slashes, no leading slash, extension stripped) and looked
+  up as generated/images/<path>#__0100.bimage, the TD_DIFFUSE 2D variant. The
+  search covers the open .resources file and its neighbouring archives, since
+  materials usually live in _common.resources while the generated images live
+  in the map archives. .bimage files are decoded to RGBA with the same DXT and
+  color-format conversions as the image preview. For the model renderer the
+  engine's channel swizzles are applied as well: CFM_GREEN_ALPHA samples as
+  white with alpha = green, FMT_ALPHA as white with alpha = red, and FMT_INT8
+  as intensity in both RGB and alpha.
+- The material stage selected for a surface also supplies its render state.
+  "blend add" becomes one/one (muzzle flashes lose their black background),
+  "blend filter"/"blend modulate" becomes dst_color/zero (hair cards and eye
+  overlays multiply the scene), "blend blend" becomes src_alpha/one_minus_src_alpha,
+  and "blend none" is skipped. Explicit engine forms map as well:
+  "blend gl_one, gl_one" and "blend gl_src_alpha, gl_one" are additive,
+  "blend gl_src_alpha, gl_one_minus_src_alpha" and
+  "blend gl_one, gl_one_minus_src_alpha" are alpha-blended,
+  "blend gl_dst_color, gl_zero" is multiplicative, and
+  "blend gl_zero, gl_one_minus_src_color" darkens the scene by the source
+  colour (dst * (1 - src)). The darken mode is what keeps the swann sunglasses
+  free of black edges: black texels in lense_new.tga are a no-op, while the
+  bright lens rim tints the face behind it. Alpha-blended surfaces are
+  rasterized after the opaque pass, sorted back to front, and do not write
+  depth. An "alphaTest" value discards pixels below the threshold, which is
+  what makes the teeth cut-outs work.
+- For a lit material with an explicit alphaTest the engine builds a separate
+  coverage stage (TD_COVERAGE) from the generated "#__1000" image, stored as
+  FMT_DXT1 with CFM_GREEN_ALPHA: the green channel is the mask and the engine
+  samples it as white with alpha = green. The viewer multiplies that coverage
+  alpha into the diffuse alpha. Without it a YCoCg diffuse is fully opaque and
+  alpha-tested cards such as the soulcube ring and knife decals would be drawn
+  as opaque quads. Unlit alpha-tested stages sample the diffuse directly, so
+  for them the Y channel of a YCoCg image is the test value
+  (texture_color.ps.hlsl does clip(color.a - rpAlphaTest.x)).
+- A "translucent" lit stage whose diffuse stage has no explicit blend is drawn
+  by the engine as an additive lighting interaction (gl_one, gl_one), not as an
+  alpha-blended surface: the light contribution is added to the framebuffer and
+  the texture alpha is not used. The viewer mirrors this with an additive
+  interaction, but because an 8-bit preview has no HDR buffer it exposes the
+  contribution down and combines it with a screen curve; the engine instead
+  accumulates in HDR and tone-maps the result (tonemap.ps.hlsl, ACES). This
+  keeps decal materials such as models/mapobjects/dropship/dropship_sticker
+  crisp: the black background adds nothing and the grey UAC/TRANSPORT/4409 logo
+  does not burn out to white. The Y (luminance) channel of a YCoCg image is used
+  as coverage only when a stage actually blends by texture alpha (an explicit
+  "blend blend" or an alpha test).
+- A material that declares a specular map but no diffuse map gets no implicit
+  diffuse stage from the engine (idMaterial::AddImplicitStages only inserts the
+  white "map _white" diffuse when there is neither a diffuse nor a specular
+  stage). The surface is then only visible through the lighting/specular
+  interaction, which a flat preview cannot reproduce. Such materials are hidden
+  instead of being drawn as a solid white quad. The pinky drool is the classic
+  example: models/monsters/pinky/film has only a heightmap bump and a specular
+  map, so without this rule it looked like a grey/white tongue sticking out of
+  the mouth. A bump-only material keeps the implicit white diffuse and is still
+  drawn.
+- A mesh's raw material name is not always the material the game draws: an
+  entity can apply a .skin file that remaps surface names. The D3XP player body
+  (d3xp_spplayer) is the main example. Its mesh uses the placeholder names
+  models/characters/player_character/body/belt2 and
+  models/characters/player_character/helmet/helmet3, which are not declared in
+  any .mtr, so the surfaces have no diffuse texture. The skin
+  skins/characters/player/d3xp_sp maps them to models/characters/body/belt and
+  models/characters/helmet1/helmet, whose diffuse stages reference the belt2 and
+  helmet3 images. The viewer parses "skin &lt;name&gt; { old new ... }" blocks
+  from the related archives, offers the skins that replace an otherwise
+  untextured material, and applies the remap before resolving materials. Without
+  the skin the belt and helmet are drawn as flat white geometry.
+- Image programs in a map path are kept when the generated image is looked up.
+  For example "map makealpha(models/characters/common/eye_new_mask.tga)" is read
+  from generated/images/makealpha/<path>#__0200.bimage. The classic eye material
+  has two stages: "maskcolor" + makealpha writes only the alpha (the eye shape),
+  while "blend filter" + "maskalpha" writes only the colour. "filter" is
+  GL_DST_COLOR/GL_ZERO, so the eye colour is the scene behind the eye multiplied
+  by the eye texture. The white sclera then takes on the face colour instead of
+  glowing white, and only the iris tints the eye; this is why swann's and
+  campbell's eyes look blue/green rather than bright white. The mask alpha is
+  combined into the texture alpha as well, but a multiplicative stage does not
+  use it for colour. Do not turn this stage into alpha blending: that produces
+  the "white sticker" eyes the engine avoids.
+- "deform sprite" materials without a color map are screen-space effect cards
+  (heat haze, distortion); they are hidden in the preview. Sprite cards with a
+  real map, such as muzzle flashes, keep their blend mode and texture. Muzzle
+  flash materials (names or maps containing "mflash"/"muzzleflash") are only
+  drawn while an attack/fire clip is selected, because the engine gates their
+  conditional stages with SHADERPARM_TIMEOFFSET and shows them for a fraction
+  of a second after a shot. This keeps the sentry's muzzle flash cards hidden
+  on idle_stand1 and visible on range_attack1. A mesh
+  whose material declaration is missing and whose name ends in "/flare" is
+  also hidden, because such flare cards normally rely on a skin that maps them
+  to textures/common/nodraw. Meshes under models/items/flashlight/ without a
+  material declaration are hidden too: flashlight helper cards (bulb, beam1)
+  are normally skinned to nodraw or to an emissive texture, and without skin
+  support they would appear as grey quads around the sentry weapon. The
+  engine's built-in "_black" image resolves to a 1x1 opaque black texture,
+  which keeps glass materials from falling back to a flat grey surface.

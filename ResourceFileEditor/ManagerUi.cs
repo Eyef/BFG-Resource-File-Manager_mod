@@ -298,10 +298,11 @@ namespace ResourceFileEditor
                 string relativePath = PathParser.NodetoPath(e.Node);
                 toolStripStatusLabel3.Text = e.Node.Text + " file Size: " + ConvertBytesToString(manager.GetFileSize(relativePath));
                 //GK: Get FileType from name extension and determine how to load it
-                Stream? file = manager.loadEntry(PathParser.NodetoPath(e.Node));
-                if (file != null)
+                // The type depends only on the name, so there is no need to
+                // read (and leak) the entry's stream just to check it exists.
+                if (manager.HasEntry(relativePath))
                 {
-                    editorFactory.openEditor(FileCheck.getFileType(file, e.Node.Text), splitContainer1.Panel2, e.Node);
+                    editorFactory.openEditor(FileCheck.getFileType(Stream.Null, e.Node.Text), splitContainer1.Panel2, e.Node);
                 }
 
             }

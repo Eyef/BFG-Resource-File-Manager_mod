@@ -37,3 +37,32 @@ Where "& number" is seting the maximum numerical value the expected sequence of 
 The RGB565 have no Alpha channel and therefor it's expected to have no transparency
 
 *. On RGB565 Formats the data per 2 bytes are swapped.
+
+Color Format values (textureColor_t) and how the game decodes them for display:
+|Value|Name              |Storage after DXT decode                    |Conversion to normal RGB|
+|-----|------------------|--------------------------------------------|------------------------|
+|0    |CFM_DEFAULT       |plain RGBA                                  |none                    |
+|1    |CFM_NORMAL_DXT5   |X in alpha, Y in green, R=B=0               |R=A(X), G=G(Y), B=sqrt(1-X^2-Y^2), A=255|
+|2    |CFM_YCOCG_DXT5    |Co in R, Cg in G, scale in B, Y in alpha    |descale Co/Cg by 1/(1+B/8), then R=Y+Co-Cg, G=Y+Cg, B=Y-Co-Cg; A=255, or A=Y when the stage blends by texture alpha|
+|3    |CFM_GREEN_ALPHA   |original alpha in green, R=B=A=0            |preview: grayscale from G, A=255; renderer: RGB=255, A=G |
+
+The engine applies these conversions at texture load/upload time (BinaryImage.cpp swizzles
+the source data, DXTDecoder.cpp descales YCoCg with scale = (B >> 3) + 1); a viewer must
+apply them too, otherwise normal maps look green and YCoCg textures look yellow/white.
+The image preview keeps CFM_GREEN_ALPHA as grayscale so the mask is readable, while the
+model renderer uses the engine swizzle (white RGB with alpha from green), because coverage
+and alpha-only textures would otherwise appear fully opaque.
+A "translucent" lit stage without an explicit blend is drawn by the engine as an
+additive lighting interaction (one/one), so the model renderer adds the decoded
+RGB to the framebuffer and a black decal background adds nothing. The engine
+tone-maps the accumulated HDR result, so the 8-bit preview softens the additive
+term (reduced exposure and a screen curve) instead of clipping it to white. When
+a stage actually blends by texture alpha (an explicit "blend blend"), the model
+renderer keeps the Y channel of a YCoCg diffuse image in alpha; opaque YCoCg
+materials still sample as fully opaque. This is why the dropship_sticker
+"transport 4409" decal has a transparent black background while its grey logo
+stays crisp.
+Uncompressed formats are stored as raw bytes: RGBA8/XRGB8 = 4 bytes per pixel (RGBA order,
+XRGB8 alpha is unused), L8A8 = 2 bytes (luminance, alpha), LUM8/INT8/ALPHA = 1 byte per pixel.
+For rendering, FMT_ALPHA samples as white with alpha = red, FMT_INT8 as intensity in both RGB
+and alpha, and FMT_LUM8 as opaque luminance.

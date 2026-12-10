@@ -46,3 +46,41 @@ Example header (from 48.dat):
 00 2C       - ascender (44)
 FF F5       - descender (-11)
 00 FD       - glyph count (253)
+
+Legacy font data (old_12.dat, old_24.dat, old_48.dat)
+-----------------------------------------------------
+These files have no header and no magic. They contain 256 oldGlyphInfo_t entries
+(little-endian) and are read by idFont::LoadFont() only to obtain the legacy
+maxWidth/maxHeight metrics for the 12/24/48 point sizes, so that the new BFG
+fonts fit the UI layout designed for Doom 3 (2004). If a file is missing, the
+engine falls back to the metrics of the new glyph data, which is why the game
+works without them. The engine reads exactly 20480 bytes and ignores the rest.
+
+|Byte Offset|Size   |Endianness|Description                                          |
+|-----------|:-----:|:--------:|----------------------------------------------------:|
+|0x0        |20480  |Little    |oldGlyphInfo_t[256] (80 bytes each, indexed by char) |
+|0x5000     |4      |Little    |Optional float scale (4.0/2.0/1.0 for 12/24/48)      |
+|0x5004     |64     |ASCII     |Optional font name, null-terminated, 0xCC padding    |
+
+oldGlyphInfo_t (80 bytes):
+|Byte Offset|Size|Type |Description                                  |
+|-----------|:--:|:---:|--------------------------------------------:|
+|0x0        |4   |int  |height (number of scan lines)                |
+|0x4        |4   |int  |top (top of glyph in buffer)                 |
+|0x8        |4   |int  |bottom (bottom of glyph in buffer)           |
+|0xC        |4   |int  |pitch (width for copying, == imageWidth)     |
+|0x10       |4   |int  |xSkip (x adjustment)                         |
+|0x14       |4   |int  |imageWidth (width of the actual image)       |
+|0x18       |4   |int  |imageHeight (height of the actual image)     |
+|0x1C       |4   |float|s (x offset in the atlas, normalized 0..1)   |
+|0x20       |4   |float|t (y offset in the atlas, normalized 0..1)   |
+|0x24       |4   |float|s2                                           |
+|0x28       |4   |float|t2                                           |
+|0x2C       |4   |int  |junk (always 0)                              |
+|0x30       |32  |char |material name of the glyph atlas (.tga)      |
+
+Notes:
+1. The array is indexed by character code (0..255), so glyph N is character N.
+2. The engine asserts imageWidth == pitch, imageHeight == height and junk == 0.
+3. Unlike the new format, s/t/s2/t2 are normalized atlas coordinates, and each
+   point size has its own atlas (e.g. fonts/fontImage_0_12.tga).

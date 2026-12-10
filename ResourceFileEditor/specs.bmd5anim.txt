@@ -1,0 +1,130 @@
+DOOM 3 BFG Edition .bmd5anim specification
+
+The .bmd5anim files are the binary animation clips written by
+idMD5Anim::WriteBinary (magic "BMD", version 101). They are stored under
+generated/anim/... and mirror the generated/rendermodels/... folder of the
+model they belong to. A clip can only be applied to a model with the same
+joint count; the engine also verifies that the joint names and parent
+indices match (idMD5Anim::CheckModel) and then applies the clip by index.
+
+All scalar fields are big endian (idFile::WriteBig) unless noted otherwise.
+Strings are a little endian int32 length followed by raw bytes
+(idFile::WriteString); the length includes the trailing NUL.
+Vectors written with WriteVec3 and floats written with WriteFloat are little
+endian. bool fields are one byte, ID_TIME_T is a signed 64 bit value.
+
+Header
+------
+
+|Offset     |Size                |Endian |Description                                                                 |
+|-----------|:------------------:|:-----:|---------------------------------------------------------------------------:|
+|0x0        |4                   | BE    |Magic: 'B' 'M' 'D' followed by the version byte (101, 0x65)                 |
+|0x4        |8                   | BE    |Timestamp (ID_TIME_T)                                                      |
+|0xC        |4                   | BE    |numFrames (int)                                                            |
+|0x10       |4                   | BE    |frameRate (int, usually 24)                                                |
+|0x14       |4                   | BE    |animLength (int, milliseconds)                                             |
+|0x18       |4                   | BE    |numJoints (int)                                                            |
+|0x1C       |4                   | BE    |numAnimatedComponents (int, 0 for a static clip)                           |
+|0x20       |4                   | BE    |Number of bounds entries (int, normally numFrames)                         |
+|0x24       |24 * count          | BE    |Per-frame bounds: min (idVec3) and max (idVec3), 6 floats per entry        |
+
+Joint info (repeated numJoints times)
+-------------------------------------
+
+|Offset     |Size                |Endian |Description                                                                 |
+|-----------|:------------------:|:-----:|---------------------------------------------------------------------------:|
+|0x0        |varies              | LE    |Joint name (string)                                                        |
+|varies     |4                   | BE    |parentNum (int, -1 for the root; always < the joint index)                 |
+|varies     |4                   | BE    |animBits (int; see below)                                                  |
+|varies     |4                   | BE    |firstComponent (int, offset inside one frame)                              |
+
+Base frame (repeated numJoints times)
+-------------------------------------
+
+|Offset     |Size                |Endian |Description                                                                 |
+|-----------|:------------------:|:-----:|---------------------------------------------------------------------------:|
+|0x0        |16                  | BE    |Local joint rotation q.x, q.y, q.z, q.w (4 floats)                         |
+|0x10       |12                  | LE    |Local joint translation t.x, t.y, t.z (idVec3)                             |
+
+Component frames
+----------------
+
+|Offset     |Size                |Endian |Description                                                                 |
+|-----------|:------------------:|:-----:|---------------------------------------------------------------------------:|
+|0x0        |4                   | BE    |Component value count (int; must equal numAnimatedComponents * numFrames)   |
+|0x4        |4 * count           | LE    |Component values, numAnimatedComponents floats per frame                   |
+|varies     |4                   | LE    |One padding float (JOINT_FRAME_PAD); the engine reads it but ignores it    |
+|varies     |12                  | LE    |totaldelta (idVec3); root motion added to joint 0 when a cycle wraps       |
+
+animBits flags
+--------------
+
+|Bit        |Value |Meaning                                                                    |
+|-----------|:----:|--------------------------------------------------------------------------:|
+|0          |1     |ANIM_TX, the x translation component is present                            |
+|1          |2     |ANIM_TY, the y translation component is present                            |
+|2          |4     |ANIM_TZ, the z translation component is present                            |
+|3          |8     |ANIM_QX, the x rotation component is present                               |
+|4          |16    |ANIM_QY, the y rotation component is present                               |
+|5          |32    |ANIM_QZ, the z rotation component is present                               |
+
+The component frames only store q.x, q.y and q.z. When any of ANIM_QX,
+ANIM_QY or ANIM_QZ is set, the w component is reconstructed like
+idQuat::CalcW:
+
+    w = sqrt(abs(1 - x*x - y*y - z*z))
+
+Evaluation
+----------
+
+The local transform of joint j in frame f starts from baseFrame[j] and
+overwrites only the components selected by animBits. The component values
+are read from:
+
+    componentFrames[f * numAnimatedComponents + firstComponent]
+
+in the order TX, TY, TZ, QX, QY, QZ.
+
+World matrices are built down the parent chain (parent * local, column-vector
+layout) and multiplied by the model's inverse bind matrices. See
+specs.bmd5mesh.txt for the joint matrix layout.
+
+Frame selection follows idMD5Anim::ConvertTimeToFrame:
+
+    duration  = (numFrames - 1) / frameRate
+    frameNum  = time * frameRate
+    frame1    = frameNum % (numFrames - 1)
+    frame2    = frame1 + 1 (wraps to 0)
+    fraction  = frameNum - floor(frameNum)
+
+Translations are interpolated linearly and rotations with a shortest-path
+quaternion blend. animLength is computed by the engine as:
+
+    animLength = ((numFrames - 1) * 1000 + frameRate - 1) / frameRate
+
+The viewer loops the clip without accumulating totaldelta, so root motion is
+not applied while previewing.
+
+Notes
+-----
+
+- The bounds entries are in model space (Z-up, inches) and are used to frame
+  the camera. They may be missing or degenerate in hand-made files.
+- baseFrame is the skeleton's reference pose, not necessarily the model's bind
+  pose, so frame 0 can differ from the pose stored in the .bmd5mesh.
+- A clip with numAnimatedComponents == 0 is static: every frame is the base
+  frame. The firstComponent field is still present and is ignored.
+- The engine's inverted default pose in .bmd5mesh can contain SIMD padding
+  entries; only the first numJoints matrices are used.
+- The viewer loads every .bmd5anim in the mirrored generated/anim/... folder,
+  keeps the clips whose joint count and joint hierarchy match the model, and
+  skips unreadable files. Clips are grouped by the first subfolder below the
+  model's animation folder. A model that sits directly in a shared folder such
+  as models/md5/chars/ opens with its own clips and exposes the character
+  subfolders (chars/sarge/, chars/swann/, ...) through the "Set" list, so the
+  cinematic sets remain reachable without mixing every character's clips into
+  the default list. A model with its own subfolder
+  (chars/campbell/campbell.bmd5mesh) opens with all of its clips and can be
+  narrowed to its own folder or a subfolder. The clip named idle1, idle,
+  initial, walk1, walk or stand is selected by default when present; static
+  reference poses such as af_pose are only used when nothing else is available.

@@ -42,6 +42,7 @@
     <PackageReference Include="StbImageSharp" />
     <PackageReference Include="StbImageWriteSharp" />
     <PackageReference Include="System.Net.Http" />
+    <PackageReference Include="System.Text.Encoding.CodePages" />
     <PackageReference Include="System.Text.RegularExpressions" />
   </ItemGroup>
   <ItemGroup>

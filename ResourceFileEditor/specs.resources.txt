@@ -19,6 +19,19 @@ Each Table of Contents entry is consist of the following
 |filename length  |4              | Yes  |The file's offset (point at the start of the file)|
 |filename length+4|4              | Yes  |The size of the file (in bytes)                   |
 
+NOTE: Resource files written by the game engine itself (e.g. via extractResourceFile /
+WriteResourceFile, idFile::WriteString for idStr) store the filename length INCLUDING a
+trailing null terminator ('\0'), so the name bytes are followed by one extra 0x00 byte and
+the length field counts it. Resource files written by third-party tools (including this
+program) store the name WITHOUT the terminator. The engine accepts both variants, so a
+parser must strip trailing 0x00 bytes from the name (but still advance by the full stored
+length) to support engine-written files.
+
+Filenames are also not guaranteed to be valid UTF-8: modders often pack files whose names
+are in a legacy system codepage (e.g. GBK for Chinese mods). If the name bytes are not valid
+UTF-8, fall back to the GBK codepage for display, and re-encode with the same encoding on
+save to keep the original bytes.
+
 On both tables if swaped is 'Yes' it means that the first and last bytes are switched as much as and the 2nd and 3rd bytes between them.
 
 The DOOM 3 BFG .resources file format file size is limited due to it's usage of 32-bit integers for offset and size representations. 
