@@ -39,12 +39,28 @@ namespace ResourceFileEditor.Editor
                     ColumnCount = 1,
                     RowStyles =
                     {
-                        new RowStyle(SizeType.Absolute, 60f),
+                        new RowStyle(SizeType.Absolute, 90f),
                         new RowStyle(SizeType.Percent, 100f)
                     }
                 };
 
                 // Information panel
+                string infoText;
+                if (fontData.IsOldFormat)
+                {
+                    infoText = $"Format: Doom 3 (2004) old glyph data\r\n" +
+                               $"Glyphs: {fontData.GlyphCount}\r\n" +
+                               $"Max height: {fontData.MaxHeight}\r\n" +
+                               $"Max width: {fontData.MaxWidth}";
+                    if (fontData.OldFontName != null)
+                        infoText += $"\r\nFont name: {fontData.OldFontName}";
+                    if (fontData.OldScale.HasValue)
+                        infoText += $"\r\nLegacy scale: {fontData.OldScale.Value.ToString(culture)}";
+                }
+                else
+                {
+                    infoText = $"Size: {fontData.Size}\r\nAscender: {fontData.Ascender}\r\nDescender: {fontData.Descender}\r\nGlyphs: {fontData.GlyphCount}";
+                }
                 TextBox infoBox = new TextBox
                 {
                     Multiline = true,
@@ -52,7 +68,7 @@ namespace ResourceFileEditor.Editor
                     Dock = DockStyle.Fill,
                     Font = new Font("Consolas", 9),
                     BorderStyle = BorderStyle.None,
-                    Text = $"Size: {fontData.Size}\r\nAscender: {fontData.Ascender}\r\nDescender: {fontData.Descender}\r\nGlyphs: {fontData.GlyphCount}",
+                    Text = infoText,
                     ScrollBars = ScrollBars.None
                 };
 
@@ -76,17 +92,42 @@ namespace ResourceFileEditor.Editor
                 doubleBufferedProperty?.SetValue(grid, true, null);
 
                 // Setting up the columns
-                grid.Columns.AddRange(new DataGridViewColumn[]
+                if (fontData.IsOldFormat)
                 {
-                    new DataGridViewTextBoxColumn { Name = "Idx", HeaderText = "Idx", ValueType = typeof(int) },
-                    new DataGridViewTextBoxColumn { Name = "Ch", HeaderText = "Ch", ValueType = typeof(string) },
-                    new DataGridViewTextBoxColumn { Name = "Code", HeaderText = "Code", ValueType = typeof(uint) },
-                    new DataGridViewTextBoxColumn { Name = "Width", HeaderText = "W", ValueType = typeof(byte) },
-                    new DataGridViewTextBoxColumn { Name = "Height", HeaderText = "H", ValueType = typeof(byte) },
-                    new DataGridViewTextBoxColumn { Name = "Top", HeaderText = "Top", ValueType = typeof(sbyte) },
-                    new DataGridViewTextBoxColumn { Name = "Left", HeaderText = "L", ValueType = typeof(sbyte) },
-                    new DataGridViewTextBoxColumn { Name = "XSkip", HeaderText = "XS", ValueType = typeof(byte) }
-                });
+                    grid.Columns.AddRange(new DataGridViewColumn[]
+                    {
+                        new DataGridViewTextBoxColumn { Name = "Idx", HeaderText = "Idx", ValueType = typeof(int) },
+                        new DataGridViewTextBoxColumn { Name = "Ch", HeaderText = "Ch", ValueType = typeof(string) },
+                        new DataGridViewTextBoxColumn { Name = "Height", HeaderText = "H", ValueType = typeof(int) },
+                        new DataGridViewTextBoxColumn { Name = "Top", HeaderText = "Top", ValueType = typeof(int) },
+                        new DataGridViewTextBoxColumn { Name = "Bottom", HeaderText = "Bottom", ValueType = typeof(int) },
+                        new DataGridViewTextBoxColumn { Name = "Pitch", HeaderText = "Pitch", ValueType = typeof(int) },
+                        new DataGridViewTextBoxColumn { Name = "XSkip", HeaderText = "XS", ValueType = typeof(int) },
+                        new DataGridViewTextBoxColumn { Name = "ImageWidth", HeaderText = "IW", ValueType = typeof(int) },
+                        new DataGridViewTextBoxColumn { Name = "ImageHeight", HeaderText = "IH", ValueType = typeof(int) },
+                        new DataGridViewTextBoxColumn { Name = "S", HeaderText = "S", ValueType = typeof(float) },
+                        new DataGridViewTextBoxColumn { Name = "T", HeaderText = "T", ValueType = typeof(float) },
+                        new DataGridViewTextBoxColumn { Name = "S2", HeaderText = "S2", ValueType = typeof(float) },
+                        new DataGridViewTextBoxColumn { Name = "T2", HeaderText = "T2", ValueType = typeof(float) },
+                        new DataGridViewTextBoxColumn { Name = "Material", HeaderText = "Material", ValueType = typeof(string) }
+                    });
+                }
+                else
+                {
+                    grid.Columns.AddRange(new DataGridViewColumn[]
+                    {
+                        new DataGridViewTextBoxColumn { Name = "Idx", HeaderText = "Idx", ValueType = typeof(int) },
+                        new DataGridViewTextBoxColumn { Name = "Ch", HeaderText = "Ch", ValueType = typeof(string) },
+                        new DataGridViewTextBoxColumn { Name = "Code", HeaderText = "Code", ValueType = typeof(uint) },
+                        new DataGridViewTextBoxColumn { Name = "Width", HeaderText = "W", ValueType = typeof(byte) },
+                        new DataGridViewTextBoxColumn { Name = "Height", HeaderText = "H", ValueType = typeof(byte) },
+                        new DataGridViewTextBoxColumn { Name = "Top", HeaderText = "Top", ValueType = typeof(sbyte) },
+                        new DataGridViewTextBoxColumn { Name = "Left", HeaderText = "L", ValueType = typeof(sbyte) },
+                        new DataGridViewTextBoxColumn { Name = "XSkip", HeaderText = "XS", ValueType = typeof(byte) },
+                        new DataGridViewTextBoxColumn { Name = "S", HeaderText = "S", ValueType = typeof(ushort) },
+                        new DataGridViewTextBoxColumn { Name = "T", HeaderText = "T", ValueType = typeof(ushort) }
+                    });
+                }
 
                 // Sorting handler
                 grid.SortCompare += (sender, e) =>
@@ -114,7 +155,33 @@ namespace ResourceFileEditor.Editor
                 };
 
                 // Data filling
-                if (fontData.Glyphs != null && fontData.CharCodes != null)
+                if (fontData.IsOldFormat)
+                {
+                    for (int i = 0; i < fontData.OldGlyphs.Count; i++)
+                    {
+                        OldGlyphInfo glyph = fontData.OldGlyphs[i];
+                        uint code = (uint)i;
+                        char ch = (code >= 32 && code <= 0x7E) ? (char)code : '.';
+
+                        grid.Rows.Add(
+                            i,
+                            ch.ToString(),
+                            glyph.Height,
+                            glyph.Top,
+                            glyph.Bottom,
+                            glyph.Pitch,
+                            glyph.XSkip,
+                            glyph.ImageWidth,
+                            glyph.ImageHeight,
+                            glyph.S,
+                            glyph.T,
+                            glyph.S2,
+                            glyph.T2,
+                            glyph.MaterialName
+                        );
+                    }
+                }
+                else if (fontData.Glyphs != null && fontData.CharCodes != null)
                 {
                     for (int i = 0; i < fontData.GlyphCount; i++)
                     {
@@ -133,7 +200,9 @@ namespace ResourceFileEditor.Editor
                             glyph.Height,
                             glyph.Top,
                             glyph.Left,
-                            glyph.XSkip
+                            glyph.XSkip,
+                            glyph.S,
+                            glyph.T
                         );
                     }
                 }

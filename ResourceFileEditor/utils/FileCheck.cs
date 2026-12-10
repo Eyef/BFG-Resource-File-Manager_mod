@@ -28,7 +28,7 @@ namespace ResourceFileEditor.utils
 {
     public enum FileTypes
     {
-        IMAGE, UNKNOWN, AUDIO, FONT
+        IMAGE, UNKNOWN, AUDIO, FONT, MODEL
     }
 
     sealed class FileCheck
@@ -55,10 +55,7 @@ namespace ResourceFileEditor.utils
             
             if (fileext.Equals("dat", StringComparison.OrdinalIgnoreCase))
             {
-                if (fileName.Equals("old_12.dat", StringComparison.OrdinalIgnoreCase) ||
-                    fileName.Equals("old_24.dat", StringComparison.OrdinalIgnoreCase) ||
-                    fileName.Equals("old_48.dat", StringComparison.OrdinalIgnoreCase) ||
-                    fileName.Equals("fontimage_12.dat", StringComparison.OrdinalIgnoreCase) ||
+                if (fileName.Equals("fontimage_12.dat", StringComparison.OrdinalIgnoreCase) ||
                     fileName.Equals("fontimage_24.dat", StringComparison.OrdinalIgnoreCase) ||
                     fileName.Equals("fontimage_48.dat", StringComparison.OrdinalIgnoreCase))
                 {
@@ -77,6 +74,10 @@ namespace ResourceFileEditor.utils
                 case "wav":
                 case "idwav":
                     return FileTypes.AUDIO;
+                case "bmd5mesh":
+                case "blwo":
+                case "base": // binary ASE: the same BRM static model container as .blwo
+                    return FileTypes.MODEL;
                 default:
                     return FileTypes.UNKNOWN;
             }

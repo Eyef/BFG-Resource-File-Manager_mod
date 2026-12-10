@@ -37,6 +37,7 @@ namespace ResourceFileEditor.Editor
             registeredEditors.Add(FileTypes.AUDIO, new AudioPlayer(manager));
             registeredEditors.Add(FileTypes.IMAGE, new ImageViewer(manager));
             registeredEditors.Add(FileTypes.FONT, new FontViewer(manager)); // Добавляем обработчик для шрифтов
+            registeredEditors.Add(FileTypes.MODEL, new ModelViewer(manager));
         }
         
         public void openEditor(FileTypes type, Panel panel, TreeNode treeNode)

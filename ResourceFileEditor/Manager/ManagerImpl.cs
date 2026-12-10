@@ -22,6 +22,7 @@ along with BFG Resource File Manager Source Code.  If not, see <http://www.gnu.o
 ===========================================================================
 */
 using ResourceFileEditor.Manager.Audio;
+using ResourceFileEditor.Manager.Model;
 using ResourceFileEditor.TableOfContent;
 using ResourceFileEditor.utils;
 using StbImageSharp;
@@ -44,6 +45,41 @@ namespace ResourceFileEditor.Manager
         private ManagerUi managerUI;
 
         private List<TableOfContentEntry>? contents;
+
+        /// <summary>
+        /// Filename to entry lookup for the open archive. Rebuilt whenever
+        /// <see cref="contents"/> is assigned or mutated so path lookups are
+        /// O(1) instead of a linear scan (the model viewer issues hundreds of
+        /// these while resolving materials and animations).
+        /// </summary>
+        private Dictionary<string, TableOfContentEntry>? contentsLookup;
+
+        private sealed class RelatedArchiveIndex
+        {
+            public DateTime LastWriteTimeUtc;
+            public long Length;
+            public List<TableOfContentEntry> Entries = new List<TableOfContentEntry>();
+
+            /// <summary>
+            /// Case-insensitive filename to entry lookup, built once when the
+            /// index is read so per-entry lookups are O(1).
+            /// </summary>
+            public readonly Dictionary<string, TableOfContentEntry> ByName =
+                new Dictionary<string, TableOfContentEntry>(StringComparer.OrdinalIgnoreCase);
+        }
+
+        private readonly Dictionary<string, RelatedArchiveIndex> relatedArchiveCache =
+            new Dictionary<string, RelatedArchiveIndex>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// One material/texture library per archive context, kept between model
+        /// opens so the .mtr files are parsed and textures decoded only once
+        /// for the lifetime of the open archive. Cleared on load/close/create.
+        /// </summary>
+        private ModelMaterialLibrary? sharedLibrary;
+
+        private readonly Dictionary<string, ModelMaterialLibrary> archiveLibraries =
+            new Dictionary<string, ModelMaterialLibrary>(StringComparer.OrdinalIgnoreCase);
 
         private bool isDirty;
         private bool closeAfterSave;
@@ -68,7 +104,11 @@ namespace ResourceFileEditor.Manager
                         UInt32 numberOfFiles = FileManager.FileManager.readUint32Swapped(file, Convert.ToInt32(tableOffset));
                         Console.WriteLine("Number of Files: " + numberOfFiles);
                         byte[] toc = FileManager.FileManager.readByteArray(file, Convert.ToInt32(tableOffset + 4), Convert.ToInt32(tableLength));
+                        // A new archive replaces the previous one, so drop the
+                        // shared material/texture libraries and file lookup.
+                        ClearModelCaches();
                         contents = new List<TableOfContentEntry>(TableOfContentEntry.parseBytes(toc, Convert.ToInt32(numberOfFiles)));
+                        RebuildContentsLookup();
                         for (int i = 0; i < contents.Count; i++)
                         {
                             if (contents[i].Filename != null)
@@ -190,6 +230,10 @@ namespace ResourceFileEditor.Manager
             if (contents != null)
             {
                 contents.Add(toc);
+                if (contentsLookup != null && !contentsLookup.ContainsKey(relativePath))
+                {
+                    contentsLookup[relativePath] = toc;
+                }
             }
             isDirty = true;
             managerUI.UpdateTitle(this.GetResourceFileName(), isDirty);
@@ -199,6 +243,8 @@ namespace ResourceFileEditor.Manager
         public void CreateFile()
         {
             contents = new List<TableOfContentEntry>();
+            RebuildContentsLookup();
+            ClearModelCaches();
             isDirty = true;
             resourceFile = "New File";
             managerUI.UpdateTitle(this.GetResourceFileName(), isDirty);
@@ -214,6 +260,7 @@ namespace ResourceFileEditor.Manager
                 if (contents != null)
                 {
                     contents.Remove(content);
+                    contentsLookup?.Remove(relativePath);
                 }
                 isDirty = true;
                 managerUI.UpdateTitle(this.GetResourceFileName(), isDirty);
@@ -389,20 +436,48 @@ namespace ResourceFileEditor.Manager
             return content != null ? content.fileSize : -1L;
         }
 
+        public bool HasEntry(string relativePath)
+        {
+            return FindContentByPath(relativePath) != null;
+        }
+
         private TableOfContentEntry? FindContentByPath(string relativePath)
         {
-            if (contents != null)
+            if (contentsLookup != null &&
+                contentsLookup.TryGetValue(relativePath, out TableOfContentEntry? content))
             {
-                for (int i = 0; i < contents.Count; i++)
-                {
-                    if (contents[i].Filename == relativePath)
-                    {
-                        return contents[i];
-                    }
-                }
+                return content;
             }
             return null;
         }
+
+        /// <summary>
+        /// Rebuilds the filename to entry lookup for the open archive. The
+        /// first occurrence of a name wins, matching the linear scan behaviour
+        /// it replaces.
+        /// </summary>
+        private void RebuildContentsLookup()
+        {
+            contentsLookup = null;
+            if (contents == null)
+            {
+                return;
+            }
+
+            Dictionary<string, TableOfContentEntry> lookup =
+                new Dictionary<string, TableOfContentEntry>(contents.Count, StringComparer.Ordinal);
+            for (int i = 0; i < contents.Count; i++)
+            {
+                TableOfContentEntry entry = contents[i];
+                if (entry.Filename == null || lookup.ContainsKey(entry.Filename))
+                {
+                    continue;
+                }
+                lookup[entry.Filename] = entry;
+            }
+            contentsLookup = lookup;
+        }
+
         private List<string> GetFilesFromPath(string relativePath)
         {
             List<string> innerEntries = new List<string>();
@@ -464,7 +539,20 @@ namespace ResourceFileEditor.Manager
             managerUI.UpdateTitle(null, isDirty);
             resourceFile = null;
             contents = null;
+            contentsLookup = null;
+            ClearModelCaches();
             closeAfterSave = false;
+        }
+
+        /// <summary>
+        /// Drops the decodably cached materials and textures plus the generated
+        /// image lookups when the archive changes or is closed, so a later
+        /// archive never reuses stale state.
+        /// </summary>
+        private void ClearModelCaches()
+        {
+            sharedLibrary = null;
+            archiveLibraries.Clear();
         }
 
         public Stream? loadEntry(string relativePath)
@@ -488,6 +576,403 @@ namespace ResourceFileEditor.Manager
                 }
             }
             return null;
+        }
+
+        public List<string> FindRelatedEntries(string directoryPrefix)
+        {
+            string prefix = NormalizeEntryPath(directoryPrefix);
+            List<string> matches = new List<string>();
+
+            if (contents != null)
+            {
+                for (int i = 0; i < contents.Count; i++)
+                {
+                    string? name = contents[i].Filename;
+                    if (name != null && name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                    {
+                        matches.Add(name);
+                    }
+                }
+            }
+
+            if (matches.Count > 0)
+            {
+                return matches;
+            }
+
+            foreach (string archivePath in GetRelatedArchivePaths())
+            {
+                RelatedArchiveIndex? index = ReadRelatedArchiveIndex(archivePath);
+                if (index == null)
+                {
+                    continue;
+                }
+
+                for (int i = 0; i < index.Entries.Count; i++)
+                {
+                    string? name = index.Entries[i].Filename;
+                    if (name != null && name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                    {
+                        matches.Add(name);
+                    }
+                }
+
+                if (matches.Count > 0)
+                {
+                    return matches;
+                }
+            }
+
+            return matches;
+        }
+
+        /// <summary>
+        /// Like <see cref="FindRelatedEntries"/> but merges matches from the
+        /// open archive and every related archive. Used for folders that are
+        /// split between map archives, such as the reusable character heads.
+        /// </summary>
+        public List<string> FindAllRelatedEntries(string directoryPrefix)
+        {
+            string prefix = NormalizeEntryPath(directoryPrefix);
+            List<string> matches = new List<string>();
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            void Collect(List<TableOfContentEntry>? entries)
+            {
+                if (entries == null)
+                {
+                    return;
+                }
+
+                for (int i = 0; i < entries.Count; i++)
+                {
+                    string? name = entries[i].Filename;
+                    if (name != null &&
+                        name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+                        seen.Add(name))
+                    {
+                        matches.Add(name);
+                    }
+                }
+            }
+
+            Collect(contents);
+            foreach (string archivePath in GetRelatedArchivePaths())
+            {
+                Collect(ReadRelatedArchiveIndex(archivePath)?.Entries);
+            }
+
+            return matches;
+        }
+
+        public Stream? loadRelatedEntry(string relativePath)
+        {
+            Stream? local = loadEntry(relativePath);
+            if (local != null)
+            {
+                return local;
+            }
+
+            string normalized = NormalizeEntryPath(relativePath);
+            foreach (string archivePath in GetRelatedArchivePaths())
+            {
+                RelatedArchiveIndex? index = ReadRelatedArchiveIndex(archivePath);
+                if (index == null)
+                {
+                    continue;
+                }
+
+                if (index.ByName.TryGetValue(normalized, out TableOfContentEntry? entry))
+                {
+                    try
+                    {
+                        using (FileStream stream = File.OpenRead(archivePath))
+                        {
+                            byte[] buffer = FileManager.FileManager.readByteArray(
+                                stream, (int)entry.filePos, (int)entry.fileSize);
+                            return new MemoryStream(buffer);
+                        }
+                    }
+                    catch (Exception)
+                    {
+                        return null;
+                    }
+                }
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// Returns entries under a folder prefix from one specific archive.
+        /// The model viewer uses it to pull the player head out of a map
+        /// archive when the open archive (_common.resources) does not contain
+        /// any head models.
+        /// </summary>
+        public List<string> FindArchiveEntries(string archivePath, string directoryPrefix)
+        {
+            string prefix = NormalizeEntryPath(directoryPrefix);
+            List<string> matches = new List<string>();
+            RelatedArchiveIndex? index = ReadRelatedArchiveIndex(archivePath);
+            if (index == null)
+            {
+                return matches;
+            }
+
+            for (int i = 0; i < index.Entries.Count; i++)
+            {
+                string? name = index.Entries[i].Filename;
+                if (name != null && name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    matches.Add(name);
+                }
+            }
+            return matches;
+        }
+
+        /// <summary>
+        /// Loads one entry from a specific archive, without consulting the open
+        /// archive or its neighbours.
+        /// </summary>
+        public Stream? loadArchiveEntry(string archivePath, string relativePath)
+        {
+            string normalized = NormalizeEntryPath(relativePath);
+            RelatedArchiveIndex? index = ReadRelatedArchiveIndex(archivePath);
+            if (index == null)
+            {
+                return null;
+            }
+
+            if (index.ByName.TryGetValue(normalized, out TableOfContentEntry? entry))
+            {
+                try
+                {
+                    using (FileStream stream = File.OpenRead(archivePath))
+                    {
+                        byte[] buffer = FileManager.FileManager.readByteArray(
+                            stream, (int)entry.filePos, (int)entry.fileSize);
+                        return new MemoryStream(buffer);
+                    }
+                }
+                catch (Exception)
+                {
+                    return null;
+                }
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// Archives next to the open file and one folder above it. For
+        /// base/maps/*.resources this covers the map archives and base/*.resources.
+        /// </summary>
+        private List<string> GetRelatedArchivePaths()
+        {
+            List<string> result = new List<string>();
+            if (string.IsNullOrEmpty(resourceFile))
+            {
+                return result;
+            }
+
+            string? currentDirectory = Path.GetDirectoryName(resourceFile);
+            if (string.IsNullOrEmpty(currentDirectory))
+            {
+                return result;
+            }
+
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                seen.Add(Path.GetFullPath(resourceFile));
+            }
+            catch (Exception)
+            {
+                // Ignore invalid paths; the caller will simply find no related files.
+            }
+
+            List<string> directories = new List<string> { currentDirectory };
+            string? parent = Path.GetDirectoryName(currentDirectory);
+            if (!string.IsNullOrEmpty(parent) &&
+                !string.Equals(parent, currentDirectory, StringComparison.OrdinalIgnoreCase))
+            {
+                directories.Add(parent);
+            }
+
+            foreach (string directory in directories)
+            {
+                string[] files;
+                try
+                {
+                    files = Directory.GetFiles(directory, "*.resources");
+                }
+                catch (Exception)
+                {
+                    continue;
+                }
+
+                Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+                foreach (string file in files)
+                {
+                    string fullPath;
+                    try
+                    {
+                        fullPath = Path.GetFullPath(file);
+                    }
+                    catch (Exception)
+                    {
+                        continue;
+                    }
+
+                    if (seen.Add(fullPath))
+                    {
+                        result.Add(fullPath);
+                    }
+                }
+            }
+
+            return result;
+        }
+
+        private RelatedArchiveIndex? ReadRelatedArchiveIndex(string archivePath)
+        {
+            try
+            {
+                FileInfo info = new FileInfo(archivePath);
+                if (!info.Exists || info.Length < 16)
+                {
+                    return null;
+                }
+
+                if (relatedArchiveCache.TryGetValue(archivePath, out RelatedArchiveIndex? cached) &&
+                    cached.LastWriteTimeUtc == info.LastWriteTimeUtc &&
+                    cached.Length == info.Length)
+                {
+                    return cached;
+                }
+
+                using (FileStream stream = File.OpenRead(archivePath))
+                {
+                    uint magic = FileManager.FileManager.readUint32Swapped(stream, 0);
+                    if (magic != RESOURCE_FILE_MAGIC)
+                    {
+                        return null;
+                    }
+
+                    uint tableOffset = FileManager.FileManager.readUint32Swapped(stream, 4);
+                    uint tableLength = FileManager.FileManager.readUint32Swapped(stream, 8);
+                    if (tableOffset > stream.Length - 4)
+                    {
+                        return null;
+                    }
+
+                    uint count = FileManager.FileManager.readUint32Swapped(stream, (int)tableOffset);
+                    if (count > 5_000_000)
+                    {
+                        return null;
+                    }
+
+                    byte[] toc = FileManager.FileManager.readByteArray(
+                        stream, (int)tableOffset + 4, (int)tableLength);
+                    List<TableOfContentEntry> entries =
+                        new List<TableOfContentEntry>(TableOfContentEntry.parseBytes(toc, (int)count));
+
+                    RelatedArchiveIndex index = new RelatedArchiveIndex
+                    {
+                        LastWriteTimeUtc = info.LastWriteTimeUtc,
+                        Length = info.Length,
+                        Entries = entries
+                    };
+                    for (int i = 0; i < entries.Count; i++)
+                    {
+                        string? name = entries[i].Filename;
+                        if (name != null && !index.ByName.ContainsKey(name))
+                        {
+                            index.ByName[name] = entries[i];
+                        }
+                    }
+
+                    relatedArchiveCache[archivePath] = index;
+                    return index;
+                }
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// Returns the material/texture library shared by every model opened
+        /// from the current archive. It is created once and kept for the
+        /// lifetime of the archive so .mtr files are parsed only on the first
+        /// model open.
+        /// </summary>
+        public ModelMaterialLibrary GetMaterialLibrary()
+        {
+            return sharedLibrary ??= new ModelMaterialLibrary(FindAllRelatedEntries, loadRelatedEntry);
+        }
+
+        /// <summary>
+        /// Returns the material/texture library bound to one specific archive
+        /// (used for head models that live in a map archive next to the open
+        /// one). Like <see cref="GetMaterialLibrary()"/> it is cached so the
+        /// head materials are not re-parsed on every selection.
+        /// </summary>
+        public ModelMaterialLibrary GetMaterialLibrary(string archivePath)
+        {
+            if (string.IsNullOrEmpty(archivePath))
+            {
+                return GetMaterialLibrary();
+            }
+
+            if (!archiveLibraries.TryGetValue(archivePath, out ModelMaterialLibrary? library))
+            {
+                library = new ModelMaterialLibrary(
+                    prefix => FindHeadEntries(prefix, archivePath),
+                    path => LoadHeadEntry(path, archivePath));
+                archiveLibraries[archivePath] = library;
+            }
+            return library;
+        }
+
+        private List<string> FindHeadEntries(string directoryPrefix, string archivePath)
+        {
+            List<string> matches = new List<string>();
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            void Collect(IEnumerable<string> entries)
+            {
+                foreach (string entry in entries)
+                {
+                    if (seen.Add(entry))
+                    {
+                        matches.Add(entry);
+                    }
+                }
+            }
+
+            try
+            {
+                Collect(FindArchiveEntries(archivePath, directoryPrefix));
+            }
+            catch (Exception)
+            {
+                // Fall through to the shared archives.
+            }
+            Collect(FindAllRelatedEntries(directoryPrefix));
+            return matches;
+        }
+
+        private Stream? LoadHeadEntry(string path, string archivePath)
+        {
+            Stream? stream = loadArchiveEntry(archivePath, path);
+            return stream ?? loadRelatedEntry(path);
+        }
+
+        private static string NormalizeEntryPath(string path)
+        {
+            return path.Replace('\\', '/').TrimStart('/');
         }
 
         public void updateEntry(string relativePath, Stream data)

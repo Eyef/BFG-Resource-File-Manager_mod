@@ -21,6 +21,7 @@ along with BFG Resource File Manager Source Code.  If not, see <http://www.gnu.o
 
 ===========================================================================
 */
+using System.Collections.Generic;
 using System.IO;
 using System.Threading.Tasks;
 
@@ -49,6 +50,20 @@ namespace ResourceFileEditor.Manager
         void ExportEntry(string relativePath, string outputFolder);
 
         Stream? loadEntry(string relativePath);
+
+        /// <summary>
+        /// Returns the entries whose names start with the given folder prefix.
+        /// If the current archive has no matches, sibling archives (the folder
+        /// of the open file and its parent, which covers base/ and base/maps/)
+        /// are searched as well.
+        /// </summary>
+        List<string> FindRelatedEntries(string directoryPrefix);
+
+        /// <summary>
+        /// Loads an entry from the current archive, falling back to sibling
+        /// archives when the entry is not present locally.
+        /// </summary>
+        Stream? loadRelatedEntry(string relativePath);
 
         void updateEntry(string relativePath, Stream data);
 
