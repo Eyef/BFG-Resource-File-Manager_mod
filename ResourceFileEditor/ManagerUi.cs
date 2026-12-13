@@ -25,6 +25,7 @@ using ResourceFileEditor.Editor;
 using ResourceFileEditor.Manager;
 using ResourceFileEditor.utils;
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
 using System.Threading;
@@ -41,8 +42,20 @@ namespace ResourceFileEditor
         private readonly double warningPercent = (((double)1 * 1024 * 1024 * 1024) / UInt32.MaxValue) * 100;
         private readonly EditorFactory editorFactory;
 
+        private const int MaxRecentFiles = 10;
+        private static readonly string RecentFilesFolder = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "BFG-Resource-File-Manager");
+        private static readonly string RecentFilesFile =
+            Path.Combine(RecentFilesFolder, "recent-resources.txt");
+
+        private readonly ToolStripMenuItem recentFilesMenuItem =
+            new ToolStripMenuItem("Recent Files");
+        private readonly List<string> recentFiles = new List<string>();
+
         public Label? extractProgressLabel { get; set; }
         public ProgressBar? extractProgressBar { get; set; }
+        public Button? extractProgressOkButton { get; set; }
         public ManagerUi()
         {
             InitializeComponent();
@@ -55,6 +68,13 @@ namespace ResourceFileEditor
             saveFileToolStripMenuItem.Enabled = hasNodes;
             entryToolStripMenuItem.Enabled = hasNodes;
             editorFactory = new EditorFactory(manager);
+
+            // File > Recent Files: insert right after "Open File" so the most
+            // frequently used command stays next to it.
+            recentFilesMenuItem.DropDownOpening += (_, _) => RefreshRecentFilesMenu();
+            fileToolStripMenuItem.DropDownItems.Insert(2, recentFilesMenuItem);
+            LoadRecentFiles();
+            RefreshRecentFilesMenu();
         }
 
         public void OpenFile(Stream file)
@@ -67,11 +87,160 @@ namespace ResourceFileEditor
                 manager.CloseFile();
                 manager.loadFile(myStream);
 
+                // loadFile reports failures itself and leaves the archive
+                // unset, so only a successfully parsed archive ends up here.
+                string? openedPath = manager.GetResourceFullPath();
+                if (openedPath != null &&
+                    openedPath.EndsWith(".resources", StringComparison.OrdinalIgnoreCase) &&
+                    File.Exists(openedPath))
+                {
+                    AddRecentFile(openedPath);
+                }
+
                 treeView1.SelectedNode = treeView1.Nodes[0];
                 treeView1.Nodes[0].Expand();
                 Boolean hasNodes = treeView1.Nodes.Count > 0;
                 saveFileToolStripMenuItem.Enabled = hasNodes;
                 entryToolStripMenuItem.Enabled = hasNodes;
+            }
+        }
+
+        /// <summary>
+        /// Reads the recently opened archive list from the user's application
+        /// data folder. A missing or unreadable file simply means no history.
+        /// </summary>
+        private void LoadRecentFiles()
+        {
+            recentFiles.Clear();
+            try
+            {
+                if (!File.Exists(RecentFilesFile))
+                {
+                    return;
+                }
+
+                foreach (string line in File.ReadAllLines(RecentFilesFile))
+                {
+                    string path = line.Trim();
+                    if (path.Length == 0 ||
+                        recentFiles.Exists(existing => string.Equals(
+                            existing, path, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        continue;
+                    }
+
+                    recentFiles.Add(path);
+                    if (recentFiles.Count >= MaxRecentFiles)
+                    {
+                        break;
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                // History is a convenience; never block startup on it.
+            }
+        }
+
+        private void SaveRecentFiles()
+        {
+            try
+            {
+                Directory.CreateDirectory(RecentFilesFolder);
+                File.WriteAllLines(RecentFilesFile, recentFiles);
+            }
+            catch (Exception)
+            {
+                // Ignore read-only or locked profile folders.
+            }
+        }
+
+        private void AddRecentFile(string path)
+        {
+            try
+            {
+                path = Path.GetFullPath(path);
+            }
+            catch (Exception)
+            {
+                return;
+            }
+
+            recentFiles.RemoveAll(existing => string.Equals(
+                existing, path, StringComparison.OrdinalIgnoreCase));
+            recentFiles.Insert(0, path);
+            if (recentFiles.Count > MaxRecentFiles)
+            {
+                recentFiles.RemoveRange(MaxRecentFiles, recentFiles.Count - MaxRecentFiles);
+            }
+
+            SaveRecentFiles();
+            RefreshRecentFilesMenu();
+        }
+
+        private void RefreshRecentFilesMenu()
+        {
+            recentFilesMenuItem.DropDownItems.Clear();
+            recentFilesMenuItem.Enabled = recentFiles.Count > 0;
+            if (recentFiles.Count == 0)
+            {
+                return;
+            }
+
+            for (int i = 0; i < recentFiles.Count; i++)
+            {
+                string path = recentFiles[i];
+                ToolStripMenuItem item = new ToolStripMenuItem(
+                    $"{i + 1}  {Path.GetFileName(path)}")
+                {
+                    Tag = path,
+                    ToolTipText = path
+                };
+                item.Click += RecentFileMenuItem_Click;
+                recentFilesMenuItem.DropDownItems.Add(item);
+            }
+
+            recentFilesMenuItem.DropDownItems.Add(new ToolStripSeparator());
+            ToolStripMenuItem clearItem = new ToolStripMenuItem("Clear Recent Files");
+            clearItem.Click += (_, _) =>
+            {
+                recentFiles.Clear();
+                SaveRecentFiles();
+                RefreshRecentFilesMenu();
+            };
+            recentFilesMenuItem.DropDownItems.Add(clearItem);
+        }
+
+        private void RecentFileMenuItem_Click(object? sender, EventArgs e)
+        {
+            if (sender is not ToolStripMenuItem item || item.Tag is not string path)
+            {
+                return;
+            }
+
+            if (!File.Exists(path))
+            {
+                MessageBox.Show(
+                    $"The archive no longer exists:\r\n{path}",
+                    "Recent Files", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                recentFiles.RemoveAll(existing => string.Equals(
+                    existing, path, StringComparison.OrdinalIgnoreCase));
+                SaveRecentFiles();
+                RefreshRecentFilesMenu();
+                return;
+            }
+
+            try
+            {
+                using FileStream stream = new FileStream(
+                    path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                OpenFile(stream);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(
+                    $"Could not open '{path}':\r\n{ex.Message}",
+                    "Recent Files", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
 
@@ -167,6 +336,10 @@ namespace ResourceFileEditor
                 extractEntryContextMenuItem.Text = FileCheck.isFile(e.Node.Text) ? "Extract Entry" : "Extract Folder";
                 exportToStandardFormatToolStripMenuItem.Visible = FileCheck.isExportableToStandard(e.Node.Text);
                 addContextMenuItem.Visible = !FileCheck.isFile(e.Node.Text);
+                // Selecting the node may have created an editor whose control
+                // took focus. Keep the focus in the tree so the context menu
+                // belongs to the entry, not to the preview pane.
+                treeView1.Focus();
                 contextMenuStrip1.Show(treeView1, e.Location);
             }
         }
@@ -533,6 +706,39 @@ namespace ResourceFileEditor
         {
             this.extractProgressBar = null;
             this.extractProgressLabel = null;
+            this.extractProgressOkButton = null;
+        }
+
+        /// <summary>
+        /// Enables the OK button of the extraction progress dialog. Called by
+        /// the manager when the background copy finishes, so the dialog can be
+        /// dismissed with a button instead of the window close box.
+        /// </summary>
+        public void SetExtractProgressComplete()
+        {
+            Button? button = extractProgressOkButton;
+            if (button == null)
+            {
+                return;
+            }
+
+            try
+            {
+                if (button.IsHandleCreated && !button.IsDisposed)
+                {
+                    button.BeginInvoke(new Action(() =>
+                    {
+                        if (!button.IsDisposed)
+                        {
+                            button.Enabled = true;
+                        }
+                    }));
+                }
+            }
+            catch (InvalidOperationException)
+            {
+                // The dialog was closed while the extraction was finishing.
+            }
         }
 
         private void ShowProgressBar(string title)
@@ -553,8 +759,16 @@ namespace ResourceFileEditor
             extractProgressLabel.SetBounds(36, 36, 150, 13);
             this.extractProgressBar = new ProgressBar();
             extractProgressBar.SetBounds(36, 50, 300, 20);
+            this.extractProgressOkButton = new Button
+            {
+                Text = "OK",
+                DialogResult = DialogResult.OK,
+                Enabled = false
+            };
+            extractProgressOkButton.SetBounds(269, 84, 75, 25);
 
-            form.Controls.AddRange([extractProgressLabel, extractProgressBar]);
+            form.Controls.AddRange([extractProgressLabel, extractProgressBar, extractProgressOkButton]);
+            form.AcceptButton = extractProgressOkButton;
 
             form.FormClosed += CloseProgressForm;
 

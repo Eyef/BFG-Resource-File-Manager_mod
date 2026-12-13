@@ -353,13 +353,91 @@ namespace ResourceFileEditor.Manager.Model
 
                 reader.ReadInt32BE(); // surfaceNum
 
-                ModelMesh? mesh = CreateMesh(material, positions, normals, indices,
+                ModelMesh? mesh = CreateMesh(material, positions,
+                    ComputeSmoothNormals(positions, indices), indices,
                     jointIndices, jointWeights, texCoords);
                 if (mesh != null)
                 {
                     model.Meshes.Add(mesh);
                 }
             }
+        }
+
+        /// <summary>
+        /// Rebuilds the vertex normals the way the engine does for model
+        /// surfaces: face normals are summed over every triangle that uses a
+        /// vertex, vertices that only differ in texcoord or authored normal are
+        /// merged by position, and the sums are normalized. MD5 data stores the
+        /// exporter's split normals, which leave hard lighting seams along
+        /// texture islands; R_DeriveNormalsAndTangents (tr_trisurf.cpp)
+        /// discards them and so does this preview.
+        /// </summary>
+        private static Vector3[] ComputeSmoothNormals(Vector3[] positions, int[] indices)
+        {
+            Vector3[] normals = new Vector3[positions.Length];
+            int vertexCount = positions.Length;
+            for (int i = 0; i + 2 < indices.Length; i += 3)
+            {
+                int a = indices[i];
+                int b = indices[i + 1];
+                int c = indices[i + 2];
+                if ((uint)a >= (uint)vertexCount || (uint)b >= (uint)vertexCount ||
+                    (uint)c >= (uint)vertexCount)
+                {
+                    continue;
+                }
+
+                // The engine uses cross( c - a, b - a ) in R_DeriveNormalsAndTangents.
+                Vector3 normal = Vector3.Cross(positions[c] - positions[a], positions[b] - positions[a]);
+                if (!IsFinite(normal))
+                {
+                    continue;
+                }
+
+                normals[a] += normal;
+                normals[b] += normal;
+                normals[c] += normal;
+            }
+
+            // R_CreateSilRemap merges vertices by position only, so normals stay
+            // continuous across texture seams. Mirror the same merge here.
+            int[] representatives = new int[vertexCount];
+            Dictionary<Vector3, int> firstAtPosition = new Dictionary<Vector3, int>(vertexCount);
+            for (int i = 0; i < vertexCount; i++)
+            {
+                if (firstAtPosition.TryGetValue(positions[i], out int first))
+                {
+                    representatives[i] = first;
+                }
+                else
+                {
+                    firstAtPosition.Add(positions[i], i);
+                    representatives[i] = i;
+                }
+            }
+
+            for (int i = 0; i < vertexCount; i++)
+            {
+                int first = representatives[i];
+                if (first != i)
+                {
+                    normals[first] += normals[i];
+                }
+            }
+
+            for (int i = 0; i < vertexCount; i++)
+            {
+                Vector3 normal = normals[representatives[i]];
+                float length = normal.Length();
+                normals[i] = length > 1e-9f ? normal / length : new Vector3(0f, 0f, 1f);
+            }
+
+            return normals;
+        }
+
+        private static bool IsFinite(Vector3 value)
+        {
+            return float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
         }
 
         private static Vector3 ReadPackedNormal(ModelReader reader)

@@ -72,6 +72,12 @@ namespace ResourceFileEditor.Editor
 
             /// <summary>Number of model materials the skin remaps.</summary>
             public int Coverage;
+
+            /// <summary>
+            /// True when an entity definition declares this skin for the model.
+            /// The game applies that skin, so the preview should too.
+            /// </summary>
+            public bool Declared;
         }
 
         public ModelViewer(ManagerImpl manager)
@@ -1094,6 +1100,8 @@ namespace ResourceFileEditor.Editor
             string modelName = Path.GetFileNameWithoutExtension(
                 model.Name.Replace('\\', '/')) ?? string.Empty;
 
+            string? declaredSkin = FindDeclaredSkin(model);
+
             List<string> materialNames = new List<string>();
             HashSet<string> uniqueMaterials =
                 new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1155,6 +1163,7 @@ namespace ResourceFileEditor.Editor
                     int coverage = 0;
                     int fixScore = 0;
                     int hideScore = 0;
+                    int effectHideScore = 0;
                     foreach (string material in materialNames)
                     {
                         if (!remaps.TryGetValue(material, out string? replacement) ||
@@ -1169,6 +1178,10 @@ namespace ResourceFileEditor.Editor
                         if (materials.HidesSurface(replacement))
                         {
                             hideScore++;
+                            if (IsEffectMaterial(material))
+                            {
+                                effectHideScore++;
+                            }
                         }
                         else if (!materials.HasDiffuse(material) &&
                                  materials.HasDiffuse(replacement))
@@ -1191,7 +1204,10 @@ namespace ResourceFileEditor.Editor
                     // hide the shared skeleton01 surface.
                     bool relatedName = modelName.Length > 0 &&
                         label.StartsWith(modelName, StringComparison.OrdinalIgnoreCase);
-                    if (fixScore <= 0 && !relatedName)
+                    bool declared = declaredSkin != null && string.Equals(
+                        NormalizeSkinPath(name), declaredSkin,
+                        StringComparison.OrdinalIgnoreCase);
+                    if (fixScore <= 0 && !relatedName && !declared)
                     {
                         continue;
                     }
@@ -1211,12 +1227,207 @@ namespace ResourceFileEditor.Editor
                         Remaps = remaps,
                         Coverage = coverage,
                         FixScore = fixScore,
-                        HideScore = hideScore
+                        HideScore = hideScore,
+                        // Only a declared skin that hides a real surface is a
+                        // strong default. Hiding just the flare/beam cards is
+                        // a level-specific variant (skins/dropshipnoflare) and
+                        // must not disable muzzle flashes in the preview.
+                        Declared = declared && hideScore > effectHideScore
                     });
                 }
             }
 
             return skins;
+        }
+
+        /// <summary>
+        /// Finds the skin an entity definition declares for this model. The
+        /// game spawns the model through that definition, so its skin is the
+        /// authoritative look; the single player body, for example, declares
+        /// skins/characters/player/greenmarine, which hides the unused soldier
+        /// body that would otherwise z-fight with the player and marine meshes.
+        /// </summary>
+        private string? FindDeclaredSkin(ModelData model)
+        {
+            string modelPath = NormalizeSkinPath(model.Name);
+            if (modelPath.Length == 0)
+            {
+                return null;
+            }
+
+            // The definition files do not change while an archive is open, so
+            // the answer is remembered by the manager. Without this every
+            // model opened from a map archive re-read all definition files,
+            // and resolving each one stats every related archive.
+            if (manager.TryGetDeclaredSkin(modelPath, out string? known))
+            {
+                return known;
+            }
+
+            List<string> entries;
+            try
+            {
+                entries = manager.FindAllRelatedEntries("def/");
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+
+            entries.Sort(StringComparer.OrdinalIgnoreCase);
+            foreach (string entry in entries)
+            {
+                if (!entry.EndsWith(".def", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                string text;
+                try
+                {
+                    using Stream? stream = manager.loadRelatedEntry(entry);
+                    if (stream == null)
+                    {
+                        continue;
+                    }
+                    using StreamReader reader = new StreamReader(stream, Encoding.Latin1);
+                    text = reader.ReadToEnd();
+                }
+                catch (Exception)
+                {
+                    continue;
+                }
+
+                if (text.IndexOf(modelPath, StringComparison.OrdinalIgnoreCase) < 0)
+                {
+                    continue;
+                }
+
+                string? skin = FindDeclaredSkinInText(text, modelPath);
+                if (skin != null)
+                {
+                    manager.RememberDeclaredSkin(modelPath, skin);
+                    return skin;
+                }
+            }
+
+            manager.RememberDeclaredSkin(modelPath, null);
+            return null;
+        }
+
+        /// <summary>
+        /// Looks for "model &lt;name&gt; { skin &lt;path&gt; ... mesh &lt;modelPath&gt; }"
+        /// blocks and returns the skin of the first one that lists this mesh.
+        /// Nested animation blocks are skipped by tracking the brace depth.
+        /// </summary>
+        private static string? FindDeclaredSkinInText(string text, string modelPath)
+        {
+            List<string> tokens = TokenizeSkinText(text);
+            for (int i = 0; i < tokens.Count; i++)
+            {
+                if (!tokens[i].Equals("model", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                int brace = -1;
+                for (int j = i + 1; j < tokens.Count && j < i + 8; j++)
+                {
+                    if (tokens[j] == "{")
+                    {
+                        brace = j;
+                        break;
+                    }
+                    if (tokens[j] == "}" ||
+                        tokens[j].Equals("model", StringComparison.OrdinalIgnoreCase))
+                    {
+                        break;
+                    }
+                }
+                if (brace < 0)
+                {
+                    continue;
+                }
+
+                bool hasModel = false;
+                string? skin = null;
+                int depth = 0;
+                for (int j = brace; j < tokens.Count; j++)
+                {
+                    string token = tokens[j];
+                    if (token == "{")
+                    {
+                        depth++;
+                        continue;
+                    }
+                    if (token == "}")
+                    {
+                        depth--;
+                        if (depth <= 0)
+                        {
+                            break;
+                        }
+                        continue;
+                    }
+                    if (depth != 1)
+                    {
+                        continue;
+                    }
+
+                    if (token.Equals("skin", StringComparison.OrdinalIgnoreCase) &&
+                        j + 1 < tokens.Count)
+                    {
+                        skin = NormalizeSkinPath(tokens[j + 1]);
+                    }
+                    else if (token.Equals("mesh", StringComparison.OrdinalIgnoreCase) &&
+                        j + 1 < tokens.Count &&
+                        NormalizeSkinPath(tokens[j + 1]).Equals(modelPath,
+                            StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasModel = true;
+                    }
+                }
+
+                if (hasModel && !string.IsNullOrEmpty(skin))
+                {
+                    return StripSkinExtension(skin!);
+                }
+            }
+
+            return null;
+        }
+
+        private static string StripSkinExtension(string path)
+        {
+            return path.EndsWith(".skin", StringComparison.OrdinalIgnoreCase)
+                ? path.Substring(0, path.Length - ".skin".Length)
+                : path;
+        }
+
+        /// <summary>
+        /// True for flare, beam, glow and similar effect cards. A skin that
+        /// hides only these (skins/dropshipnoflare) is a level variant, not a
+        /// body variant, and should not become the default look.
+        /// </summary>
+        private static bool IsEffectMaterial(string material)
+        {
+            string name = material.Replace('\\', '/');
+            int slash = name.LastIndexOf('/');
+            if (slash >= 0)
+            {
+                name = name.Substring(slash + 1);
+            }
+
+            return name.Contains("flare", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("flash", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("beam", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("glow", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("light", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("spark", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("smoke", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("muzzle", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("tracer", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("laser", StringComparison.OrdinalIgnoreCase);
         }
 
         /// <summary>
@@ -1391,9 +1602,16 @@ namespace ResourceFileEditor.Editor
                 SkinChoice skin = skins[i];
                 bool nameMatch = string.Equals(GetSkinLabel(skin.Name), modelName,
                     StringComparison.OrdinalIgnoreCase);
+                bool bestDeclared = best > 0 && skins[best - 1].Declared;
 
                 bool better;
-                if (skin.FixScore != bestFix)
+                if (skin.Declared != bestDeclared)
+                {
+                    // The entity definition is what the game spawns, so its
+                    // skin wins over every heuristic below.
+                    better = skin.Declared;
+                }
+                else if (skin.FixScore != bestFix)
                 {
                     better = skin.FixScore > bestFix;
                 }
@@ -1416,10 +1634,12 @@ namespace ResourceFileEditor.Editor
             }
 
             // A skin that only hides helper geometry is auto-selected only
-            // when its name matches the model (skins/poppy). Otherwise the
-            // model's raw state is the least surprising default; the user can
-            // still pick the skin from the list.
-            if (bestFix <= 0 && !bestNameMatch)
+            // when its name matches the model (skins/poppy) or when an entity
+            // definition declares it (skins/characters/player/greenmarine).
+            // Otherwise the model's raw state is the least surprising default;
+            // the user can still pick the skin from the list.
+            if (bestFix <= 0 && !bestNameMatch &&
+                !(best > 0 && skins[best - 1].Declared))
             {
                 return 0;
             }
@@ -1586,7 +1806,8 @@ namespace ResourceFileEditor.Editor
             {
                 for (int i = 0; i < clips.Count; i++)
                 {
-                    if (string.Equals(clips[i].Name, name, StringComparison.OrdinalIgnoreCase))
+                    if (string.Equals(clips[i].Name, name, StringComparison.OrdinalIgnoreCase) &&
+                        !IsConstantReferencePose(clips[i]))
                     {
                         return i;
                     }
@@ -1602,7 +1823,43 @@ namespace ResourceFileEditor.Editor
                     return i;
                 }
             }
-            return clips.Count > 0 ? 0 : -1;
+
+            // Everything left is a constant pose. The engine renders the model's
+            // default (bind) pose until a real animation starts, so do the same
+            // instead of opening on a reference pose that may deform the mesh.
+            for (int i = 0; i < clips.Count; i++)
+            {
+                if (!IsConstantReferencePose(clips[i]))
+                {
+                    return i;
+                }
+            }
+            return -1;
+        }
+
+        /// <summary>
+        /// A constant clip whose name marks it as an engine reference pose
+        /// (<c>initial</c>, <c>af_pose</c>, <c>ik_pose</c>, ...). The game uses
+        /// these for the articulated figure and IK setup but never plays them as
+        /// a visible animation. Such a clip can store joint transforms that
+        /// differ from the bind pose (for example poppy's hair joints), so it is
+        /// a poor default view even though the data itself is authentic.
+        /// </summary>
+        private static bool IsConstantReferencePose(AnimationClip clip)
+        {
+            if (clip.Data.AnimatedComponentCount > 0)
+            {
+                return false;
+            }
+
+            string name = clip.Name;
+            return name.Equals("initial", StringComparison.OrdinalIgnoreCase) ||
+                   name.Equals("af_pose", StringComparison.OrdinalIgnoreCase) ||
+                   name.Equals("ik_pose", StringComparison.OrdinalIgnoreCase) ||
+                   name.Equals("reginitial", StringComparison.OrdinalIgnoreCase) ||
+                   name.Equals("bindpose", StringComparison.OrdinalIgnoreCase) ||
+                   name.Equals("tpose", StringComparison.OrdinalIgnoreCase) ||
+                   name.Equals("reference", StringComparison.OrdinalIgnoreCase);
         }
 
         /// <summary>
@@ -1963,6 +2220,7 @@ namespace ResourceFileEditor.Editor
                 UpdateCompositePose();
                 UpdateTimer();
 
+                ResetTargetToBounds();
                 if (frameWidth > 0 && frameHeight > 0)
                 {
                     camera.Distance = ComputeFitDistance(frameWidth, frameHeight);
@@ -1994,6 +2252,7 @@ namespace ResourceFileEditor.Editor
                 UpdateCompositePose();
                 UpdateTimer();
 
+                ResetTargetToBounds();
                 if (frameWidth > 0 && frameHeight > 0)
                 {
                     camera.Distance = ComputeFitDistance(frameWidth, frameHeight);
@@ -2031,6 +2290,7 @@ namespace ResourceFileEditor.Editor
                 UpdateCompositePose();
                 UpdateTimer();
 
+                ResetTargetToBounds();
                 if (frameWidth > 0 && frameHeight > 0)
                 {
                     camera.Distance = ComputeFitDistance(frameWidth, frameHeight);
@@ -2232,8 +2492,15 @@ namespace ResourceFileEditor.Editor
 
                 (Vector3 boundsMin, Vector3 boundsMax) = model.GetRenderBounds();
                 float radius = MathF.Max((boundsMax - boundsMin).Length() * 0.5f, 0.001f);
-                minDistance = radius * 1.05f;
-                maxDistance = radius * 40f;
+                // Deep zoom is allowed because the renderer no longer ties the
+                // minimum distance to the whole-scene radius. That makes it
+                // possible to inspect one object inside a model whose bounds are
+                // stretched by a distant part (for example a flying projectile).
+                minDistance = MathF.Max(radius * 0.0001f, 0.01f);
+                maxDistance = radius * 400f;
+
+                camera.Target = (boundsMin + boundsMax) * 0.5f;
+                camera.HasTarget = true;
 
                 defaultYaw = ComputeDefaultYaw(model);
                 defaultPitch = 0.2f;
@@ -2427,14 +2694,32 @@ namespace ResourceFileEditor.Editor
                 Vector3 min;
                 Vector3 max;
                 ModelPose? displayPose = animationPose ?? restPose;
-                if (displayPose != null && displayPose.HasBounds)
+
+                // Use the geometry of the current frame. The evaluator's stored
+                // bounds cover every frame of the clip, so a part that travels
+                // far away (a projectile) would otherwise make the viewer frame
+                // the whole trajectory instead of what is on screen right now.
+                bool hasPoseBounds = false;
+                if (displayPose != null)
                 {
-                    min = displayPose.BoundsMin;
-                    max = displayPose.BoundsMax;
+                    hasPoseBounds = TryGetPoseBounds(displayPose, out min, out max);
                 }
                 else
                 {
-                    (min, max) = model.GetRenderBounds();
+                    min = default;
+                    max = default;
+                }
+                if (!hasPoseBounds)
+                {
+                    if (displayPose != null && displayPose.HasBounds)
+                    {
+                        min = displayPose.BoundsMin;
+                        max = displayPose.BoundsMax;
+                    }
+                    else
+                    {
+                        (min, max) = model.GetRenderBounds();
+                    }
                 }
 
                 if (headModel != null && headPose != null && headPose.HasBounds)
@@ -2444,6 +2729,45 @@ namespace ResourceFileEditor.Editor
                 }
 
                 return (min, max);
+            }
+
+            /// <summary>
+            /// Computes exact bounds from the evaluated vertex arrays of a pose.
+            /// Unlike <see cref="ModelPose.BoundsMin"/>/<see cref="ModelPose.BoundsMax"/>
+            /// these are the positions drawn for the selected animation time, not
+            /// the union of the whole clip.
+            /// </summary>
+            private static bool TryGetPoseBounds(ModelPose pose, out Vector3 min, out Vector3 max)
+            {
+                min = new Vector3(float.PositiveInfinity);
+                max = new Vector3(float.NegativeInfinity);
+                Vector3[][] positions = pose.Positions;
+                for (int mesh = 0; mesh < positions.Length; mesh++)
+                {
+                    Vector3[] vertices = positions[mesh];
+                    for (int i = 0; i < vertices.Length; i++)
+                    {
+                        Vector3 point = vertices[i];
+                        if (!float.IsFinite(point.X) || !float.IsFinite(point.Y) ||
+                            !float.IsFinite(point.Z))
+                        {
+                            continue;
+                        }
+
+                        min = Vector3.Min(min, point);
+                        max = Vector3.Max(max, point);
+                    }
+                }
+
+                bool valid = float.IsFinite(min.X) && float.IsFinite(max.X) &&
+                    (max - min).LengthSquared() > 1e-6f;
+                if (!valid)
+                {
+                    min = default;
+                    max = default;
+                }
+
+                return valid;
             }
 
             private static void IncludeTransformedBounds(Vector3 localMin, Vector3 localMax,
@@ -2481,12 +2805,20 @@ namespace ResourceFileEditor.Editor
                 return Math.Clamp(distance, minDistance, maxDistance);
             }
 
+            private void ResetTargetToBounds()
+            {
+                (Vector3 boundsMin, Vector3 boundsMax) = GetCurrentBounds();
+                camera.Target = (boundsMin + boundsMax) * 0.5f;
+                camera.HasTarget = true;
+            }
+
             private void ResetView()
             {
                 camera.Yaw = defaultYaw;
                 camera.Pitch = defaultPitch;
                 camera.PanX = 0f;
                 camera.PanY = 0f;
+                ResetTargetToBounds();
                 if (frameWidth > 0 && frameHeight > 0)
                 {
                     camera.Distance = ComputeFitDistance(frameWidth, frameHeight);
@@ -2551,8 +2883,22 @@ namespace ResourceFileEditor.Editor
                     int panDeltaY = e.Y - lastPanPoint.Y;
                     lastPanPoint = e.Location;
 
-                    camera.PanX += panDeltaX;
-                    camera.PanY += panDeltaY;
+                    if (!camera.HasTarget)
+                    {
+                        ResetTargetToBounds();
+                    }
+
+                    // Move the orbit pivot in the camera plane. Scaling by the
+                    // current distance keeps the grabbed point under the mouse
+                    // and, unlike a screen-space offset, still works after a
+                    // deep zoom into one object.
+                    float worldPerPixel = 2f * camera.Distance *
+                        MathF.Tan(camera.FieldOfView * 0.5f) / MathF.Max(Height, 1);
+                    Vector3 right = GetCameraRight();
+                    Vector3 up = GetCameraUp();
+
+                    camera.Target -= panDeltaX * worldPerPixel * right;
+                    camera.Target += panDeltaY * worldPerPixel * up;
                     Invalidate();
                     return;
                 }
@@ -2571,12 +2917,63 @@ namespace ResourceFileEditor.Editor
                 Invalidate();
             }
 
+            private Vector3 GetCameraRight()
+            {
+                return new Vector3(MathF.Cos(camera.Yaw), -MathF.Sin(camera.Yaw), 0f);
+            }
+
+            private Vector3 GetCameraUp()
+            {
+                float sinPitch = MathF.Sin(camera.Pitch);
+                float cosPitch = MathF.Cos(camera.Pitch);
+                return new Vector3(
+                    sinPitch * MathF.Sin(camera.Yaw),
+                    sinPitch * MathF.Cos(camera.Yaw),
+                    cosPitch);
+            }
+
             protected override void OnMouseWheel(MouseEventArgs e)
             {
                 base.OnMouseWheel(e);
 
                 float factor = MathF.Pow(ZoomStep, -e.Delta / 120f);
-                camera.Distance = Math.Clamp(camera.Distance * factor, minDistance, maxDistance);
+                float newDistance = Math.Clamp(
+                    camera.Distance * factor, minDistance, maxDistance);
+                if (MathF.Abs(newDistance - camera.Distance) <=
+                    1e-5f * MathF.Max(camera.Distance, 1f))
+                {
+                    return;
+                }
+
+                if (!camera.HasTarget)
+                {
+                    ResetTargetToBounds();
+                }
+
+                int viewWidth = Math.Max(Width, 1);
+                int viewHeight = Math.Max(Height, 1);
+                float halfWidth = viewWidth * 0.5f;
+                float halfHeight = viewHeight * 0.5f;
+                float nx = (e.X - halfWidth) / halfWidth;
+                float ny = (halfHeight - e.Y) / halfHeight;
+
+                // Zoom towards the point under the cursor. Besides being the
+                // expected behaviour, this is how a small object inside a model
+                // with huge bounds is reached without panning across thousands
+                // of world units first.
+                if (nx * nx + ny * ny > 1e-8f)
+                {
+                    float tangent = MathF.Tan(camera.FieldOfView * 0.5f);
+                    float aspect = (float)viewWidth / viewHeight;
+                    Vector3 right = GetCameraRight();
+                    Vector3 up = GetCameraUp();
+                    float offset = (camera.Distance - newDistance) * tangent;
+
+                    camera.Target += right * (nx * offset * aspect);
+                    camera.Target += up * (ny * offset);
+                }
+
+                camera.Distance = newDistance;
                 Invalidate();
             }
 

@@ -17,9 +17,20 @@ namespace ResourceFileEditor.Renderer
         public float Distance;
 
         /// <summary>
+        /// World-space point the camera orbits around and zooms towards. When
+        /// unset the centre of the whole scene is used. Moving it lets the user
+        /// inspect one object inside a model whose bounds are dominated by a
+        /// distant part (a projectile flying away, for example).
+        /// </summary>
+        public Vector3 Target;
+        public bool HasTarget;
+
+        /// <summary>
         /// Screen-space pan in pixels. Positive X moves the model right,
         /// positive Y moves it down. The pan is applied after projection so it
-        /// stays constant while orbiting and zooming.
+        /// stays constant while orbiting and zooming. The interactive viewer
+        /// moves <see cref="Target"/> instead; this remains for callers that
+        /// want a pure screen-space offset.
         /// </summary>
         public float PanX;
         public float PanY;
@@ -246,11 +257,19 @@ namespace ResourceFileEditor.Renderer
 
             ComputeSceneBounds(items, out Vector3 boundsMin, out Vector3 boundsMax);
 
-            Vector3 center = (boundsMin + boundsMax) * 0.5f;
             float radius = MathF.Max((boundsMax - boundsMin).Length() * 0.5f, 0.001f);
+            Vector3 center = camera.HasTarget
+                ? camera.Target
+                : (boundsMin + boundsMax) * 0.5f;
 
-            float near = MathF.Max(radius * 0.02f, 0.001f);
-            float distance = Math.Clamp(camera.Distance, radius * 1.05f, radius * 40f);
+            // Allow the camera to move much closer than the scene radius so a
+            // small object (a character beside a projectile that flew far away)
+            // can fill the view. The near plane follows the distance, otherwise
+            // it would clip the subject when zoomed in.
+            float distance = Math.Clamp(camera.Distance,
+                MathF.Max(radius * 0.0001f, 0.01f),
+                MathF.Max(radius * 200f, 10f));
+            float near = MathF.Max(distance * 0.01f, 0.0005f);
 
             float fov = camera.FieldOfView;
             if (!(fov > 0.01f && fov < 3f))

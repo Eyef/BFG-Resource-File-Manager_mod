@@ -72,6 +72,25 @@ namespace ResourceFileEditor.Manager
             new Dictionary<string, RelatedArchiveIndex>(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>
+        /// The list returned by <see cref="GetRelatedArchivePaths"/> for the
+        /// current archive. Enumerating the directories and sorting every
+        /// archive again for each of the hundreds of entry lookups a model
+        /// open performs is pure overhead; the list only changes when another
+        /// archive is opened.
+        /// </summary>
+        private List<string>? relatedArchivePaths;
+        private string? relatedArchivePathsFor;
+
+        /// <summary>
+        /// The skin declared by an entity/model definition for a mesh, keyed
+        /// by the mesh path stored in the model. Built lazily by the model
+        /// viewer and cleared with the other model caches, so the definition
+        /// files are scanned once per archive instead of once per model.
+        /// </summary>
+        private readonly Dictionary<string, string?> declaredSkinCache =
+            new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
         /// One material/texture library per archive context, kept between model
         /// opens so the .mtr files are parsed and textures decoded only once
         /// for the lifetime of the open archive. Cleared on load/close/create.
@@ -236,6 +255,7 @@ namespace ResourceFileEditor.Manager
                 }
             }
             isDirty = true;
+            declaredSkinCache.Clear();
             managerUI.UpdateTitle(this.GetResourceFileName(), isDirty);
             NodeUtils.addNode(managerUI.GetTreeView().Nodes[0].Nodes, PathParser.parsePath(relativePath));
         }
@@ -263,6 +283,7 @@ namespace ResourceFileEditor.Manager
                     contentsLookup?.Remove(relativePath);
                 }
                 isDirty = true;
+                declaredSkinCache.Clear();
                 managerUI.UpdateTitle(this.GetResourceFileName(), isDirty);
             }
         }
@@ -300,8 +321,9 @@ namespace ResourceFileEditor.Manager
                     managerUI.extractProgressBar.Invoke(new Action(() => managerUI.extractProgressBar.Increment(1)));
                 }
 
-                managerUI.extractProgressLabel!.Invoke(new Action(() => managerUI.extractProgressLabel.Text = "Completed"));
+                managerUI.extractProgressLabel?.Invoke(new Action(() => managerUI.extractProgressLabel.Text = "Completed"));
             }
+            managerUI.SetExtractProgressComplete();
         }
 
         public void ExtractEntry(string relativePath, string outputFolder)
@@ -359,8 +381,9 @@ namespace ResourceFileEditor.Manager
                     managerUI.extractProgressBar.Invoke(new Action(() => managerUI.extractProgressBar.Increment(1)));
                 }
 
-                managerUI.extractProgressLabel!.Invoke(new Action(() => managerUI.extractProgressLabel.Text = "Completed"));
+                managerUI.extractProgressLabel?.Invoke(new Action(() => managerUI.extractProgressLabel.Text = "Completed"));
             }
+            managerUI.SetExtractProgressComplete();
         }
 
         public void ExportEntry(string relativePath, string outputFolder)
@@ -553,6 +576,25 @@ namespace ResourceFileEditor.Manager
         {
             sharedLibrary = null;
             archiveLibraries.Clear();
+            relatedArchiveCache.Clear();
+            relatedArchivePaths = null;
+            relatedArchivePathsFor = null;
+            declaredSkinCache.Clear();
+        }
+
+        /// <summary>
+        /// Returns the declared skin remembered for a mesh path, if the viewer
+        /// has already scanned the definition files. A cached null means "no
+        /// definition declares a skin for this mesh".
+        /// </summary>
+        public bool TryGetDeclaredSkin(string modelPath, out string? skin)
+        {
+            return declaredSkinCache.TryGetValue(modelPath, out skin);
+        }
+
+        public void RememberDeclaredSkin(string modelPath, string? skin)
+        {
+            declaredSkinCache[modelPath] = skin;
         }
 
         public Stream? loadEntry(string relativePath)
@@ -769,9 +811,17 @@ namespace ResourceFileEditor.Manager
         /// </summary>
         private List<string> GetRelatedArchivePaths()
         {
+            if (relatedArchivePaths != null &&
+                string.Equals(relatedArchivePathsFor, resourceFile, StringComparison.OrdinalIgnoreCase))
+            {
+                return relatedArchivePaths;
+            }
+
             List<string> result = new List<string>();
             if (string.IsNullOrEmpty(resourceFile))
             {
+                relatedArchivePaths = result;
+                relatedArchivePathsFor = resourceFile;
                 return result;
             }
 
@@ -831,6 +881,8 @@ namespace ResourceFileEditor.Manager
                 }
             }
 
+            relatedArchivePaths = result;
+            relatedArchivePathsFor = resourceFile;
             return result;
         }
 
@@ -838,17 +890,21 @@ namespace ResourceFileEditor.Manager
         {
             try
             {
+                // The index is immutable while an archive is open and is
+                // cleared with the other model caches, so answering from the
+                // cache must not stat the file first. A model open resolves
+                // hundreds of entries across the related archives; the old
+                // FileInfo probe made every lookup a metadata syscall and was
+                // the reason map-archive models opened several times slower.
+                if (relatedArchiveCache.TryGetValue(archivePath, out RelatedArchiveIndex? cached))
+                {
+                    return cached;
+                }
+
                 FileInfo info = new FileInfo(archivePath);
                 if (!info.Exists || info.Length < 16)
                 {
                     return null;
-                }
-
-                if (relatedArchiveCache.TryGetValue(archivePath, out RelatedArchiveIndex? cached) &&
-                    cached.LastWriteTimeUtc == info.LastWriteTimeUtc &&
-                    cached.Length == info.Length)
-                {
-                    return cached;
                 }
 
                 using (FileStream stream = File.OpenRead(archivePath))
